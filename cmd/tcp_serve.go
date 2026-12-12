@@ -145,6 +145,13 @@ flags.`,
 			return err
 		}
 		var serverOpts []grpc.ServerOption
+		// Session turns can carry embedded image parts, so a single read can exceed the
+		// 4MB gRPC default; raise both directions to 50MB.
+		const maxGRPCMsgSize = 50 * 1024 * 1024
+		serverOpts = append(serverOpts,
+			grpc.MaxRecvMsgSize(maxGRPCMsgSize),
+			grpc.MaxSendMsgSize(maxGRPCMsgSize),
+		)
 		if tlsConf != nil {
 			serverOpts = append(serverOpts, grpc.Creds(credentials.NewTLS(tlsConf)))
 		}
