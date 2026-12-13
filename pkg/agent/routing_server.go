@@ -62,8 +62,16 @@ func resolvedPath(p string) string {
 	}
 	cur := abs
 	for {
+		if st, err := os.Lstat(cur); err == nil && st.Mode()&os.ModeSymlink != 0 {
+			if ev, err := filepath.EvalSymlinks(cur); err == nil {
+				rel, _ := filepath.Rel(cur, abs)
+				return filepath.Join(ev, rel)
+			}
+			return cur
+		}
 		if ev, err := filepath.EvalSymlinks(cur); err == nil {
-			return ev
+			rel, _ := filepath.Rel(cur, abs)
+			return filepath.Join(ev, rel)
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
@@ -103,19 +111,10 @@ func (s *RoutingServer) checkAgentIDIn(agentID string) error {
 	if !s.Boundary || agentID == "" {
 		return nil
 	}
-	root := resolvedPath(s.sdk.WorkspaceDir)
-	p := filepath.Join(root, agentID)
-	for {
-		r := resolvedPath(p)
-		if r == root || strings.HasPrefix(r, root+string(filepath.Separator)) {
-			return nil
-		}
-		parent := filepath.Dir(p)
-		if parent == p {
-			return status.Errorf(codes.InvalidArgument, "agent_id %q escapes the served workspace", agentID)
-		}
-		p = parent
+	if !insideServed(s, filepath.Join(resolvedPath(s.sdk.WorkspaceDir), agentID)) {
+		return status.Errorf(codes.InvalidArgument, "agent_id %q escapes the served workspace", agentID)
 	}
+	return nil
 }
 
 // insideServed reports whether p resolves under the served workspace root.

@@ -62,7 +62,10 @@ func TestCheckAgentIDRefusesPaths(t *testing.T) {
 
 func TestBridgeHopGuardCapsRecursion(t *testing.T) {
 	t.Setenv("WACKYPUB_BRIDGE_HOPS", "8")
-	_, _, err := dialBridgeConn(nil, t.TempDir(), "bob", RemoteRoute{Command: "true"})
+	_, cleanup, err := dialBridgeConn(nil, t.TempDir(), "bob", RemoteRoute{Command: "true"})
+	if cleanup != nil {
+		t.Cleanup(func() { _ = cleanup() })
+	}
 	if err == nil {
 		t.Fatal("hop limit must fail fast")
 	}
@@ -143,7 +146,10 @@ func TestSelfBridgeChild(t *testing.T) {
 			_ = f.Close()
 		}
 	}
-	_, _, err := dialBridgeConn(nil, pkgDir(t), "bob", RemoteRoute{Command: selfExe(t), Args: []string{"-test.run=TestSelfBridgeChild"}})
+	_, cleanup, err := dialBridgeConn(nil, pkgDir(t), "bob", RemoteRoute{Command: selfExe(t), Args: []string{"-test.run=TestSelfBridgeChild"}})
+	if cleanup != nil {
+		t.Cleanup(func() { _ = cleanup() })
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 	}
@@ -211,5 +217,48 @@ func TestSdkForReusesSdkOnTrailingSlash(t *testing.T) {
 	s.Boundary = false
 	if s.sdkFor(ws) != s.sdk {
 		t.Fatal("exact served path must reuse s.sdk")
+	}
+}
+
+func TestResolvedPathPreservesNonExistentTail(t *testing.T) {
+	base := t.TempDir()
+	missing := filepath.Join(base, "served", "nonexistent")
+	if got := resolvedPath(missing); got != missing {
+		t.Fatalf("resolvedPath dropped the tail: %q", got)
+	}
+}
+
+func TestCheckAgentIDInRejectsSymlinkEscape(t *testing.T) {
+	served := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(served, "evil")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	s := &RoutingServer{sdk: &AgentSDK{WorkspaceDir: served}, Boundary: true}
+	if err := s.checkAgentIDIn("evil"); err == nil {
+		t.Fatal("symlink escape must be rejected")
+	}
+	if err := s.checkAgentIDIn("ok"); err != nil {
+		t.Fatalf("in-workspace agent must pass: %v", err)
+	}
+}
+
+func TestCheckAgentIDRejectsSlashAndDot(t *testing.T) {
+	if err := checkAgentID("foo/bar"); err == nil {
+		t.Fatal("slash must be rejected")
+	}
+	if err := checkAgentID("."); err == nil {
+		t.Fatal("dot must be rejected")
+	}
+}
+
+func TestInsideServedRejectsOutsideRuntimePath(t *testing.T) {
+	served := t.TempDir()
+	s := &RoutingServer{sdk: &AgentSDK{WorkspaceDir: served}, Boundary: true}
+	if insideServed(s, filepath.Join(served, "runtime.json")) != true {
+		t.Fatal("in-workspace runtime_path must be inside")
+	}
+	if insideServed(s, "/etc/passwd") != false {
+		t.Fatal("outside runtime_path must not be inside")
 	}
 }
