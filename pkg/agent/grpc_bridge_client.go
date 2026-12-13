@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"google.golang.org/grpc/metadata"
 	"io"
 	"net"
 	"os"
@@ -85,8 +86,6 @@ func (b *tailBuffer) String() string {
 	return string(b.buf)
 }
 
-// dialBridgeConn spawns the bridge process configured for route, establishes a gRPC client
-// connection over stdio pipes, and returns the *grpc.ClientConn and a cleanup function (D116 §4).
 // MaxBridgeHops caps how many bridges may route an agent back through itself.
 const MaxBridgeHops = 8
 
@@ -103,6 +102,8 @@ func bridgeEnv(hops int) []string {
 	return append(out, fmt.Sprintf("WACKYPUB_BRIDGE_HOPS=%d", hops))
 }
 
+// dialBridgeConn spawns the bridge process configured for route, establishes a gRPC client
+// connection over stdio pipes, and returns the *grpc.ClientConn and a cleanup function (D116 §4).
 func dialBridgeConn(ctx context.Context, wsDir, agentID string, route RemoteRoute) (*grpc.ClientConn, func() error, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -117,6 +118,13 @@ func dialBridgeConn(ctx context.Context, wsDir, agentID string, route RemoteRout
 		n, err := strconv.Atoi(v)
 		if err == nil && n > 0 {
 			hops = n
+		}
+	}
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		if v := md.Get("wackypub-bridge-hops"); len(v) > 0 {
+			if n, err := strconv.Atoi(v[0]); err == nil && n > hops {
+				hops = n
+			}
 		}
 	}
 	if hops >= MaxBridgeHops {

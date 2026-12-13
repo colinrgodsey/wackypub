@@ -91,3 +91,7 @@ here once it exists - `run_command`'s own executable-discovery and
 `WACKYPUB_ALLOWED_AGENTS` cross-agent gating are both candidates that
 predate this file and haven't been backfilled with a dedicated escape-test
 pass yet.
+
+## tcp-serve served-workspace boundary
+
+tcp-serve sets RoutingServer.Boundary, which makes the served workspace a real boundary: a non-empty WorkspaceDir that does not resolve to it is refused (InvalidArgument); agent_id must be a single clean segment contained in the workspace; CompactSession runtime_path must resolve inside it; scratchpad created_by is a bare token. stdio-serve leaves Boundary false so local harnesses (wackydiscord) keep passing their own path. Regression tests: pkg/agent/routing_server_boundary_test.go and routing_server_tcp_boundary_test.go.

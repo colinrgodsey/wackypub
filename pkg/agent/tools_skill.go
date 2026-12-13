@@ -128,7 +128,7 @@ func registerSkillTools(agentDir string, a2aMeta *A2AMetadata, timeoutSeconds in
 		isBin, mimeType := DetectMediaType(data)
 		if isBin {
 			sanitizedPath := strings.ReplaceAll(filepath.Clean(filepath.ToSlash(args.RelativePath)), "/", "_")
-			label := fmt.Sprintf("skill_%s_%s", args.SkillName, sanitizedPath)
+			label := skillLabel(args.SkillName, sanitizedPath)
 			entry, err := CreateBinaryScratchpad(agentDir, data, label, mimeType)
 			if err != nil {
 				return LoadSkillExtraResult{}, fmt.Errorf("failed to store binary skill file in scratchpad: %w", err)
@@ -224,4 +224,15 @@ func runSkillScriptToolHandler(ctx context.Context, agentDir string, skillsMap m
 		warnStr = strings.Join(warnings, "\n")
 	}
 	return RunSkillScriptResult{Output: out, Warning: warnStr, Warnings: warnings}, err
+}
+
+// skillLabel builds a scratchpad created_by token from a skill name and path,
+// replacing anything outside [A-Za-z0-9._-] with an underscore.
+func skillLabel(skillName, sanitizedPath string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-' {
+			return r
+		}
+		return '_'
+	}, fmt.Sprintf("skill_%s_%s", skillName, sanitizedPath))
 }
