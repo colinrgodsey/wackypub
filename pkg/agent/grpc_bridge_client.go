@@ -90,6 +90,19 @@ func (b *tailBuffer) String() string {
 // MaxBridgeHops caps how many bridges may route an agent back through itself.
 const MaxBridgeHops = 8
 
+// bridgeEnv returns the child environment with exactly one hop count: any existing
+// WACKYPUB_BRIDGE_HOPS is dropped first, because os.Getenv reads the first match.
+func bridgeEnv(hops int) []string {
+	out := make([]string, 0, len(os.Environ())+1)
+	for _, e := range os.Environ() {
+		if strings.HasPrefix(e, "WACKYPUB_BRIDGE_HOPS=") {
+			continue
+		}
+		out = append(out, e)
+	}
+	return append(out, fmt.Sprintf("WACKYPUB_BRIDGE_HOPS=%d", hops))
+}
+
 func dialBridgeConn(ctx context.Context, wsDir, agentID string, route RemoteRoute) (*grpc.ClientConn, func() error, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -110,7 +123,7 @@ func dialBridgeConn(ctx context.Context, wsDir, agentID string, route RemoteRout
 		return nil, nil, fmt.Errorf("bridge hop limit %d reached for %q: the manifest routes this agent back to its own server", MaxBridgeHops, agentID)
 	}
 	cmd := exec.CommandContext(ctx, binPath, route.Args...)
-	cmd.Env = append(os.Environ(), fmt.Sprintf("WACKYPUB_BRIDGE_HOPS=%d", hops+1))
+	cmd.Env = bridgeEnv(hops + 1)
 	cmd.Dir = wsDir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // Process group isolation (D116 §6)
 

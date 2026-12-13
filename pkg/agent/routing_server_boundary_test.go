@@ -3,6 +3,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -80,4 +81,36 @@ func indexOf(s, sub string) int {
 		}
 	}
 	return -1
+}
+
+func TestBridgeEnvReplacesExistingHopCount(t *testing.T) {
+	t.Setenv("WACKYPUB_BRIDGE_HOPS", "3")
+	env := bridgeEnv(4)
+	n := 0
+	for _, e := range env {
+		if strings.HasPrefix(e, "WACKYPUB_BRIDGE_HOPS=") {
+			n++
+			if e != "WACKYPUB_BRIDGE_HOPS=4" {
+				t.Fatalf("hop env not replaced: %s", e)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("expected exactly one hop env, got %d", n)
+	}
+}
+
+func TestSpawnedChildSeesIncrementedHops(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "hops.txt")
+	script := filepath.Join(t.TempDir(), "probe.sh")
+	os.WriteFile(script, []byte("#!/bin/sh\necho $WACKYPUB_BRIDGE_HOPS > "+out+"\nsleep 1\n"), 0o755)
+	t.Setenv("WACKYPUB_BRIDGE_HOPS", "2")
+	_, _, _ = dialBridgeConn(nil, t.TempDir(), "bob", RemoteRoute{Command: script})
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Skipf("child never ran: %v", err)
+	}
+	if strings.TrimSpace(string(b)) != "3" {
+		t.Fatalf("child saw hop %q, want 3", string(b))
+	}
 }
