@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime/debug"
 	"sort"
@@ -25,6 +26,8 @@ import (
 // directly to the local in-process AgentSDK via Go reflection.
 type RoutingServer struct {
 	sdk *AgentSDK
+	// Boundary makes the served workspace the only legal WorkspaceDir (tcp-serve).
+	Boundary bool
 }
 
 // NewRoutingServer creates a dynamic routing proxy for sdk.
@@ -46,6 +49,43 @@ func (s *RoutingServer) sdkFor(wsDir string) *AgentSDK {
 	target.MaxToolTurns = s.sdk.MaxToolTurns
 	target.CommandTimeoutSeconds = s.sdk.CommandTimeoutSeconds
 	return target
+}
+
+// resolvedPath compares two paths ignoring trailing slashes and symlinks.
+func resolvedPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return p
+	}
+	if ev, err := filepath.EvalSymlinks(abs); err == nil {
+		return ev
+	}
+	return abs
+}
+
+// checkBoundary refuses a WorkspaceDir outside the served workspace.
+func (s *RoutingServer) checkBoundary(wsDir string) error {
+	if !s.Boundary || wsDir == "" {
+		return nil
+	}
+	if resolvedPath(wsDir) == resolvedPath(s.sdk.WorkspaceDir) {
+		return nil
+	}
+	return status.Errorf(codes.InvalidArgument, "WorkspaceDir %q is outside the served workspace", wsDir)
+}
+
+// checkAgentID refuses an agent id that is not a bare name.
+func checkAgentID(agentID string) error {
+	if agentID == "" {
+		return nil
+	}
+	if strings.Contains(agentID, "..") || filepath.IsAbs(agentID) {
+		return status.Errorf(codes.InvalidArgument, "agent_id %q is not a bare agent name", agentID)
+	}
+	return nil
 }
 
 // genericServerStream adapts grpc.ServerStream to grpc.ServerStreamingServer[T].
@@ -123,6 +163,12 @@ func (s *RoutingServer) StreamHandler(srv any, stream grpc.ServerStream) (err er
 		}
 	}
 
+	if err := s.checkBoundary(wsDir); err != nil {
+		return err
+	}
+	if err := checkAgentID(agentID); err != nil {
+		return err
+	}
 	targetSDK := s.sdkFor(wsDir)
 
 	if testHookRoutingPreDispatch != nil {
