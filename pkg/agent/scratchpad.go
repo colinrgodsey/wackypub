@@ -17,6 +17,19 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 )
 
+func validToken(s string) bool {
+	if s == "" || s == "." || s == ".." {
+		return false
+	}
+	for _, r := range s {
+		ok := (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 const (
 	ScratchpadDirName         = "scratchpad"
 	MaxScratchpadEntries      = 300
@@ -222,6 +235,9 @@ func createScratchpadRaw(agentDir string, text string, createdBy string) (*Scrat
 	if createdBy == "" {
 		createdBy = "run_command"
 	}
+	if !validToken(createdBy) {
+		return nil, fmt.Errorf("invalid created_by token %q", createdBy)
+	}
 
 	spDir := filepath.Join(agentDir, ScratchpadDirName)
 	if err := os.MkdirAll(spDir, 0755); err != nil {
@@ -309,6 +325,9 @@ func CreateScratchpad(agentDir string, text string, createdBy string) (*Scratchp
 func CreateBinaryScratchpad(agentDir string, data []byte, createdBy string, mimeType string) (*ScratchpadEntry, error) {
 	if createdBy == "" {
 		createdBy = "run_command"
+	}
+	if !validToken(createdBy) {
+		return nil, fmt.Errorf("invalid created_by token %q", createdBy)
 	}
 	if mimeType == "" {
 		_, mimeType = DetectMediaType(data)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime/debug"
 	"sort"
@@ -25,6 +26,8 @@ import (
 // directly to the local in-process AgentSDK via Go reflection.
 type RoutingServer struct {
 	sdk *AgentSDK
+	// Boundary makes the served workspace the only legal WorkspaceDir (tcp-serve).
+	Boundary bool
 }
 
 // NewRoutingServer creates a dynamic routing proxy for sdk.
@@ -39,13 +42,86 @@ func (s *RoutingServer) UnknownServiceHandler() grpc.ServerOption {
 }
 
 func (s *RoutingServer) sdkFor(wsDir string) *AgentSDK {
-	if wsDir == "" || wsDir == s.sdk.WorkspaceDir {
+	if wsDir == "" || s.Boundary || resolvedPath(wsDir) == resolvedPath(s.sdk.WorkspaceDir) {
 		return s.sdk
 	}
 	target := NewSDK(wsDir)
 	target.MaxToolTurns = s.sdk.MaxToolTurns
 	target.CommandTimeoutSeconds = s.sdk.CommandTimeoutSeconds
 	return target
+}
+
+// resolvedPath compares two paths ignoring trailing slashes and symlinks.
+func resolvedPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return p
+	}
+	cur := abs
+	for {
+		if st, err := os.Lstat(cur); err == nil && st.Mode()&os.ModeSymlink != 0 {
+			if ev, err := filepath.EvalSymlinks(cur); err == nil {
+				rel, _ := filepath.Rel(cur, abs)
+				return filepath.Join(ev, rel)
+			}
+			return cur
+		}
+		if ev, err := filepath.EvalSymlinks(cur); err == nil {
+			rel, _ := filepath.Rel(cur, abs)
+			return filepath.Join(ev, rel)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs
+		}
+		cur = parent
+	}
+}
+
+// checkBoundary refuses a WorkspaceDir outside the served workspace.
+func (s *RoutingServer) checkBoundary(wsDir string) error {
+	if !s.Boundary || wsDir == "" {
+		return nil
+	}
+	if resolvedPath(wsDir) == resolvedPath(s.sdk.WorkspaceDir) {
+		return nil
+	}
+	return status.Errorf(codes.InvalidArgument, "WorkspaceDir %q is outside the served workspace", wsDir)
+}
+
+// checkAgentID refuses an agent id that is not a bare name.
+func checkAgentID(agentID string) error {
+	if agentID == "" {
+		return nil
+	}
+	if agentID == "." || agentID == ".." || strings.ContainsAny(agentID, "/\\") {
+		return status.Errorf(codes.InvalidArgument, "agent_id %q is not a bare agent name", agentID)
+	}
+	return nil
+}
+
+// checkAgentIDIn also asserts the agent dir stays inside the served workspace.
+func (s *RoutingServer) checkAgentIDIn(agentID string) error {
+	if err := checkAgentID(agentID); err != nil {
+		return err
+	}
+	if !s.Boundary || agentID == "" {
+		return nil
+	}
+	if !insideServed(s, filepath.Join(resolvedPath(s.sdk.WorkspaceDir), agentID)) {
+		return status.Errorf(codes.InvalidArgument, "agent_id %q escapes the served workspace", agentID)
+	}
+	return nil
+}
+
+// insideServed reports whether p resolves under the served workspace root.
+func insideServed(s *RoutingServer, p string) bool {
+	root := resolvedPath(s.sdk.WorkspaceDir)
+	r := resolvedPath(p)
+	return r == root || strings.HasPrefix(r, root+string(filepath.Separator))
 }
 
 // genericServerStream adapts grpc.ServerStream to grpc.ServerStreamingServer[T].
@@ -116,6 +192,13 @@ func (s *RoutingServer) StreamHandler(srv any, stream grpc.ServerStream) (err er
 			agentID = res[0].String()
 		}
 	}
+	var runtimePath string
+	if m := val.MethodByName("GetRuntimePath"); m.IsValid() {
+		res := m.Call(nil)
+		if len(res) > 0 {
+			runtimePath = res[0].String()
+		}
+	}
 	if m := val.MethodByName("GetWorkspaceDir"); m.IsValid() {
 		res := m.Call(nil)
 		if len(res) > 0 {
@@ -123,6 +206,15 @@ func (s *RoutingServer) StreamHandler(srv any, stream grpc.ServerStream) (err er
 		}
 	}
 
+	if err := s.checkBoundary(wsDir); err != nil {
+		return err
+	}
+	if err := s.checkAgentIDIn(agentID); err != nil {
+		return err
+	}
+	if s.Boundary && runtimePath != "" && !insideServed(s, runtimePath) {
+		return status.Errorf(codes.InvalidArgument, "runtime_path %q is outside the served workspace", runtimePath)
+	}
 	targetSDK := s.sdkFor(wsDir)
 
 	if testHookRoutingPreDispatch != nil {

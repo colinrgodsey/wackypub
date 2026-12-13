@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -84,6 +85,22 @@ func (b *tailBuffer) String() string {
 	return string(b.buf)
 }
 
+// MaxBridgeHops caps how many bridges may route an agent back through itself.
+const MaxBridgeHops = 8
+
+// bridgeEnv returns the child environment with exactly one hop count: any existing
+// WACKYPUB_BRIDGE_HOPS is dropped first, because os.Getenv reads the first match.
+func bridgeEnv(hops int) []string {
+	out := make([]string, 0, len(os.Environ())+1)
+	for _, e := range os.Environ() {
+		if strings.HasPrefix(e, "WACKYPUB_BRIDGE_HOPS=") {
+			continue
+		}
+		out = append(out, e)
+	}
+	return append(out, fmt.Sprintf("WACKYPUB_BRIDGE_HOPS=%d", hops))
+}
+
 // dialBridgeConn spawns the bridge process configured for route, establishes a gRPC client
 // connection over stdio pipes, and returns the *grpc.ClientConn and a cleanup function (D116 §4).
 func dialBridgeConn(ctx context.Context, wsDir, agentID string, route RemoteRoute) (*grpc.ClientConn, func() error, error) {
@@ -95,7 +112,18 @@ func dialBridgeConn(ctx context.Context, wsDir, agentID string, route RemoteRout
 		return nil, nil, fmt.Errorf("%w: REMOTE_MANIFEST route for %q: command %q: %v", ErrBridgeCommandNotFound, agentID, route.Command, err)
 	}
 
+	hops := 0
+	if v := os.Getenv("WACKYPUB_BRIDGE_HOPS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err == nil && n > 0 {
+			hops = n
+		}
+	}
+	if hops >= MaxBridgeHops {
+		return nil, nil, status.Errorf(codes.FailedPrecondition, "bridge hop limit %d reached for %q: the manifest routes this agent back to its own server", MaxBridgeHops, agentID)
+	}
 	cmd := exec.CommandContext(ctx, binPath, route.Args...)
+	cmd.Env = bridgeEnv(hops + 1)
 	cmd.Dir = wsDir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // Process group isolation (D116 §6)
 

@@ -156,6 +156,7 @@ flags.`,
 			serverOpts = append(serverOpts, grpc.Creds(credentials.NewTLS(tlsConf)))
 		}
 		router := adkAgent.NewRoutingServer(sdk)
+		router.Boundary = true
 		grpcServer := grpc.NewServer(append(serverOpts,
 			router.UnknownServiceHandler(),
 			grpc.ChainUnaryInterceptor(tokenInterceptor(token)),
