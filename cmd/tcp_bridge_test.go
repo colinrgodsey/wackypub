@@ -2,12 +2,18 @@ package cmd
 
 import (
 	"context"
-		"os"
+	"net"
+	"os"
+	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
+	"time"
 
-			"google.golang.org/grpc/metadata"
+	agentv1 "github.com/colinrgodsey/wackypub/pkg/agent/v1"
+	"github.com/colinrgodsey/wackypub/pkg/stdio"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 )
 
 func TestTokenPrecedenceFileOverEnv(t *testing.T) {
@@ -26,16 +32,17 @@ func TestTokenPrecedenceFileOverEnv(t *testing.T) {
 }
 
 func TestPlaintextRefusalToNonLoopback(t *testing.T) {
-	cmd := tcpBridgeCmd
-	cmd.Flags().Set("remote", "example.invalid:8423")
-	err := runTcpBridge(cmd, nil)
-	if err == nil || !strings.Contains(err.Error(), "plaintext") {
-		t.Fatalf("plaintext to non-loopback must be refused, got %v", err)
+	if err := refusePlaintext("example.invalid", false, false); err == nil {
+		t.Fatal("plaintext to non-loopback must be refused")
 	}
-	cmd.Flags().Set("allow-insecure-plaintext", "true")
-	err = runTcpBridge(cmd, nil)
-	if err != nil && strings.Contains(err.Error(), "plaintext") {
-		t.Fatalf("flag must lift the refusal, got %v", err)
+	if err := refusePlaintext("example.invalid", false, true); err != nil {
+		t.Fatalf("flag must lift the refusal: %v", err)
+	}
+	if err := refusePlaintext("127.0.0.1", false, false); err != nil {
+		t.Fatalf("loopback must be allowed: %v", err)
+	}
+	if err := refusePlaintext("example.invalid", true, false); err != nil {
+		t.Fatalf("TLS must be allowed: %v", err)
 	}
 }
 
@@ -59,3 +66,55 @@ func TestHopsForwardedFromIncomingMetadata(t *testing.T) {
 	}
 }
 
+func TestEndToEndBridgeWithDifferentWorkspaces(t *testing.T) {
+	bin := getWackypubBin(t)
+	served := t.TempDir()
+	client := t.TempDir()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := lis.Addr().String()
+	_ = lis.Close()
+	srv := exec.Command(bin, "tcp-serve", "--listen", addr)
+	if err := os.WriteFile(filepath.Join(served, "WACKYPUB_ROOT"), []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv.Dir = served
+	srv.Stderr = os.Stderr
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Process.Kill(); _, _ = srv.Process.Wait() })
+	bridge := exec.Command(bin, "tcp-bridge", "--remote", addr)
+	bridge.Dir = client
+	bridge.Stderr = os.Stderr
+	conn, err := stdio.DialCommand(context.Background(), bridge, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	gconn, err := grpc.NewClient("passthrough:///bridge", grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return conn, nil }), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = gconn.Close() })
+	cli := agentv1.NewAgentServiceClient(gconn)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := cli.ListAgents(ctx, &agentv1.ListAgentsRequest{}); err != nil {
+		t.Fatalf("ListAgents through the bridge: %v", err)
+	}
+	if _, err := cli.ReadSession(ctx, &agentv1.ReadSessionRequest{AgentId: "nobody"}); err == nil {
+		t.Log("ReadSession succeeded unexpectedly")
+	}
+	entries, err := os.ReadDir(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != "." && e.Name() != ".." {
+			t.Fatalf("client workspace must stay empty, saw %s", e.Name())
+		}
+	}
+}
