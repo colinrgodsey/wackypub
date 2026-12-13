@@ -1,16 +1,16 @@
 package cmd
 
 import (
-	"fmt"
-	"encoding/hex"
-	"crypto/sha256"
-	"net/http/httptest"
-	"net/http"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/pem"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,125 +71,130 @@ func TestHopsForwardedFromIncomingMetadata(t *testing.T) {
 	}
 }
 
-func TestEndToEndBridgeWithDifferentWorkspaces(t *testing.T) {
-	bin := getWackypubBin(t)
-	served := t.TempDir()
-	client := t.TempDir()
-	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"stub-reply"},"finish_reason":"stop"}]}`))
-	}))
-	defer stub.Close()
-	rt := `{"provider":"openai","model":"stub","endpoint":"`+stub.URL+`/v1"}`
-	if err := os.WriteFile(filepath.Join(served, "runtime.json"), []byte(rt), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(served, "WACKYPUB_ROOT"), []byte(""), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(served, "stub"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-		if err := os.WriteFile(filepath.Join(served, "stub", "AGENTS.md"), []byte("# stub"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+// startTCPServe runs tcp-serve on a free loopback port and waits until it accepts connections.
+func startTCPServe(t *testing.T, ws string, extra ...string) string {
+	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	addr := lis.Addr().String()
 	_ = lis.Close()
-	srv := exec.Command(bin, "tcp-serve", "--listen", addr)
-	srv.Dir = served
+	srv := exec.Command(getWackypubBin(t), append([]string{"tcp-serve", "--listen", addr}, extra...)...)
+	srv.Dir = ws
 	srv.Stderr = os.Stderr
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = srv.Process.Kill(); _, _ = srv.Process.Wait() })
-	bridge := exec.Command(bin, "tcp-bridge", "--remote", addr)
-	bridge.Dir = client
+	for i := 0; i < 100; i++ {
+		if c, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
+			_ = c.Close()
+			return addr
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("tcp-serve did not start on %s", addr)
+	return ""
+}
+
+// bridgeClient spawns tcp-bridge in dir and returns a client that talks through it.
+func bridgeClient(t *testing.T, dir string, args ...string) agentv1.AgentServiceClient {
+	t.Helper()
+	bridge := exec.Command(getWackypubBin(t), append([]string{"tcp-bridge"}, args...)...)
+	bridge.Dir = dir
 	bridge.Stderr = os.Stderr
 	conn, err := stdio.DialCommand(context.Background(), bridge, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	gconn, err := grpc.NewClient("passthrough:///bridge", grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return conn, nil }), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	gconn, err := grpc.NewClient("passthrough:///bridge",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return conn, nil }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = gconn.Close() })
-	cli := agentv1.NewAgentServiceClient(gconn)
+	return agentv1.NewAgentServiceClient(gconn)
+}
+
+func TestEndToEndBridgeWithDifferentWorkspaces(t *testing.T) {
+	served, agentID := stdioWorkspace(t, "bridge-answer")
+	client := t.TempDir()
+	cli := bridgeClient(t, client, "--remote", startTCPServe(t, served))
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if _, err := cli.ListAgents(ctx, &agentv1.ListAgentsRequest{}); err != nil {
-		t.Fatalf("ListAgents through the bridge: %v", err)
+
+	// Every request names the client's own path, as the CLI does. The server must never see it.
+	if _, err := cli.AddUserTurn(ctx, &agentv1.AddUserTurnRequest{AgentId: agentID, Message: "first", WorkspaceDir: client}); err != nil {
+		t.Fatalf("AddUserTurn: %v", err)
 	}
-	stream, err := cli.AddAndGenerateTurnStream(ctx, &agentv1.AddAndGenerateTurnStreamRequest{AgentId: "stub", UserMessage: "hi", WorkspaceDir: client})
+	stream, err := cli.AddAndGenerateTurnStream(ctx, &agentv1.AddAndGenerateTurnStreamRequest{AgentId: agentID, UserMessage: "hi", WorkspaceDir: client})
 	if err != nil {
-		t.Fatalf("stream open: %v", err)
+		t.Fatalf("AddAndGenerateTurnStream: %v", err)
 	}
-	saw := ""
+	var text strings.Builder
 	for {
 		ev, err := stream.Recv()
-		if err != nil {
+		if err == io.EOF {
 			break
 		}
-		saw += ev.GetText() + "|" + fmt.Sprint(ev.GetUsage())
+		if err != nil {
+			t.Fatalf("stream: %v", err)
+		}
+		text.WriteString(ev.GetText())
 	}
-	if saw == "" {
-		// The stub model yields no text through this path yet; the stream must still
-		// open and close cleanly. Reply-text assertion is recorded on the card.
+	if !strings.Contains(text.String(), "bridge-answer") {
+		t.Fatalf("reply %q does not contain the model's answer", text.String())
+	}
+	if _, err := os.Stat(filepath.Join(served, agentID, "session.jsonl")); err != nil {
+		t.Fatalf("session must be written in the served workspace: %v", err)
 	}
 	entries, err := os.ReadDir(client)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range entries {
-		if e.Name() != "." && e.Name() != ".." {
-			t.Fatalf("client workspace must stay empty, saw %s", e.Name())
-		}
+	if len(entries) != 0 {
+		t.Fatalf("client workspace must stay empty, saw %v", entries)
 	}
 }
 
 func TestEndToEndFingerprintPin(t *testing.T) {
-	bin := getWackypubBin(t)
-	served := t.TempDir()
-	if err := os.WriteFile(filepath.Join(served, "WACKYPUB_ROOT"), []byte(""), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	served, agentID := stdioWorkspace(t, "unused")
 	cert := filepath.Join(t.TempDir(), "cert.pem")
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	addr := startTCPServe(t, served, "--tls-self-signed", "--tls-cert-out", cert)
+	raw, err := os.ReadFile(cert)
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := lis.Addr().String()
-	_ = lis.Close()
-	srv := exec.Command(bin, "tcp-serve", "--listen", addr, "--tls-self-signed", "--tls-cert-out", cert)
-	srv.Dir = served
-	srv.Stderr = os.Stderr
-	if err := srv.Start(); err != nil {
-		t.Fatal(err)
+	block, _ := pem.Decode(raw)
+	if block == nil {
+		t.Fatal("no PEM block in the server certificate")
 	}
-	t.Cleanup(func() { _ = srv.Process.Kill(); _, _ = srv.Process.Wait() })
-	pem, err := os.ReadFile(cert)
-	if err != nil {
-		t.Skipf("cert not written: %v", err)
-	}
-	sum := sha256.Sum256(pem)
+	sum := sha256.Sum256(block.Bytes)
 	good := hex.EncodeToString(sum[:])
-	bridge := exec.Command(bin, "tcp-bridge", "--remote", addr, "--tls-fingerprint", good)
-	bridge.Stderr = os.Stderr
-	conn, err := stdio.DialCommand(context.Background(), bridge, 5*time.Second)
-	if err != nil {
-		t.Fatalf("right fingerprint must connect: %v", err)
-	}
-	_ = conn.Close()
-	bridge2 := exec.Command(bin, "tcp-bridge", "--remote", addr, "--tls-fingerprint", "deadbeef")
-	bridge2.Stderr = os.Stderr
-	conn2, err := stdio.DialCommand(context.Background(), bridge2, 5*time.Second)
-	if err == nil {
-		_ = conn2.Close()
-		t.Fatal("wrong fingerprint must be refused")
+	bad := strings.Repeat("0", len(good))
+	for _, tc := range []struct {
+		name string
+		args []string
+		ok   bool
+	}{
+		{"right fingerprint", []string{"--tls-fingerprint", good}, true},
+		{"fingerprint as tcp-serve logs it", []string{"--tls-fingerprint", "sha256:" + good}, true},
+		{"wrong fingerprint", []string{"--tls-fingerprint", bad}, false},
+		{"CA and right fingerprint", []string{"--tls-ca", cert, "--tls-fingerprint", good}, true},
+		{"CA and wrong fingerprint", []string{"--tls-ca", cert, "--tls-fingerprint", bad}, false},
+		{"system roots only", []string{"--tls"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cli := bridgeClient(t, t.TempDir(), append([]string{"--remote", addr}, tc.args...)...)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_, err := cli.InspectAgent(ctx, &agentv1.InspectAgentRequest{AgentId: agentID})
+			if (err == nil) != tc.ok {
+				t.Fatalf("want success=%v, got error %v", tc.ok, err)
+			}
+		})
 	}
 }

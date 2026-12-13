@@ -125,7 +125,10 @@ func dialBridge(remote, token, caFile, pin string, useTLS bool) (*grpc.ClientCon
 			cfg.RootCAs = pool
 		}
 		if pin != "" {
-			want := strings.ToLower(strings.TrimSpace(pin))
+			want := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(pin)), "sha256:")
+			// Without a CA the fingerprint is the trust check, so a self-signed server works.
+			// VerifyConnection below still runs on every handshake.
+			cfg.InsecureSkipVerify = caFile == ""
 			cfg.VerifyConnection = func(cs tls.ConnectionState) error {
 				if len(cs.PeerCertificates) == 0 {
 					return fmt.Errorf("server presented no certificate")
@@ -241,8 +244,8 @@ func clearWorkspaceDir(b []byte, fullMethod string) []byte {
 	if err := proto.Unmarshal(b, dm); err != nil {
 		return b
 	}
-	if fd := dm.Descriptor().Fields().ByName("workspace_dir"); fd != nil && fd.HasPresence() {
-		dm.Set(fd, protoreflect.ValueOfString(""))
+	if fd := dm.Descriptor().Fields().ByName("workspace_dir"); fd != nil {
+		dm.Clear(fd)
 	}
 	out, err := proto.Marshal(dm)
 	if err != nil {
