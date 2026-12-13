@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -86,6 +87,9 @@ func (b *tailBuffer) String() string {
 
 // dialBridgeConn spawns the bridge process configured for route, establishes a gRPC client
 // connection over stdio pipes, and returns the *grpc.ClientConn and a cleanup function (D116 §4).
+// MaxBridgeHops caps how many bridges may route an agent back through itself.
+const MaxBridgeHops = 8
+
 func dialBridgeConn(ctx context.Context, wsDir, agentID string, route RemoteRoute) (*grpc.ClientConn, func() error, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -95,7 +99,18 @@ func dialBridgeConn(ctx context.Context, wsDir, agentID string, route RemoteRout
 		return nil, nil, fmt.Errorf("%w: REMOTE_MANIFEST route for %q: command %q: %v", ErrBridgeCommandNotFound, agentID, route.Command, err)
 	}
 
+	hops := 0
+	if v := os.Getenv("WACKYPUB_BRIDGE_HOPS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err == nil {
+			hops = n
+		}
+	}
+	if hops >= MaxBridgeHops {
+		return nil, nil, fmt.Errorf("bridge hop limit %d reached for %q: the manifest routes this agent back to its own server", MaxBridgeHops, agentID)
+	}
 	cmd := exec.CommandContext(ctx, binPath, route.Args...)
+	cmd.Env = append(os.Environ(), fmt.Sprintf("WACKYPUB_BRIDGE_HOPS=%d", hops+1))
 	cmd.Dir = wsDir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // Process group isolation (D116 §6)
 
