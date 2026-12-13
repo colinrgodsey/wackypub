@@ -1798,6 +1798,119 @@ func (x *StripSignaturesResponse) GetModifiedTurns() int32 {
 	return 0
 }
 
+// StripThinkingRequest specifies the target agent whose session thinking should be removed.
+type StripThinkingRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// agent_id identifies the agent whose session thinking should be removed. Required.
+	AgentId string `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	// workspace_dir is the filesystem path to the workspace root containing the agent.
+	// When empty, the SDK's configured default workspace directory is used.
+	WorkspaceDir  string `protobuf:"bytes,2,opt,name=workspace_dir,json=workspaceDir,proto3" json:"workspace_dir,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StripThinkingRequest) Reset() {
+	*x = StripThinkingRequest{}
+	mi := &file_agent_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StripThinkingRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StripThinkingRequest) ProtoMessage() {}
+
+func (x *StripThinkingRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StripThinkingRequest.ProtoReflect.Descriptor instead.
+func (*StripThinkingRequest) Descriptor() ([]byte, []int) {
+	return file_agent_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *StripThinkingRequest) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
+	}
+	return ""
+}
+
+func (x *StripThinkingRequest) GetWorkspaceDir() string {
+	if x != nil {
+		return x.WorkspaceDir
+	}
+	return ""
+}
+
+// StripThinkingResponse reports the outcome of the strip-thinking rewrite.
+type StripThinkingResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// modified_turns is the count of conversation turns that were modified and rewritten.
+	ModifiedTurns int32 `protobuf:"varint,1,opt,name=modified_turns,json=modifiedTurns,proto3" json:"modified_turns,omitempty"`
+	// backup_path is the filesystem path of the pre-rewrite copy of session.jsonl, so the removal
+	// can be reverted. Empty when no rewrite was needed (nothing to remove). On a remote route it
+	// is a path on the provider host.
+	BackupPath    string `protobuf:"bytes,2,opt,name=backup_path,json=backupPath,proto3" json:"backup_path,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StripThinkingResponse) Reset() {
+	*x = StripThinkingResponse{}
+	mi := &file_agent_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StripThinkingResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StripThinkingResponse) ProtoMessage() {}
+
+func (x *StripThinkingResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StripThinkingResponse.ProtoReflect.Descriptor instead.
+func (*StripThinkingResponse) Descriptor() ([]byte, []int) {
+	return file_agent_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *StripThinkingResponse) GetModifiedTurns() int32 {
+	if x != nil {
+		return x.ModifiedTurns
+	}
+	return 0
+}
+
+func (x *StripThinkingResponse) GetBackupPath() string {
+	if x != nil {
+		return x.BackupPath
+	}
+	return ""
+}
+
 // CompactSessionRequest specifies parameters for triggering session compaction.
 type CompactSessionRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1823,7 +1936,7 @@ type CompactSessionRequest struct {
 
 func (x *CompactSessionRequest) Reset() {
 	*x = CompactSessionRequest{}
-	mi := &file_agent_proto_msgTypes[25]
+	mi := &file_agent_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1835,7 +1948,7 @@ func (x *CompactSessionRequest) String() string {
 func (*CompactSessionRequest) ProtoMessage() {}
 
 func (x *CompactSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[25]
+	mi := &file_agent_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1848,7 +1961,7 @@ func (x *CompactSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompactSessionRequest.ProtoReflect.Descriptor instead.
 func (*CompactSessionRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{25}
+	return file_agent_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *CompactSessionRequest) GetAgentId() string {
@@ -1912,7 +2025,7 @@ type CompactConfigOverride struct {
 
 func (x *CompactConfigOverride) Reset() {
 	*x = CompactConfigOverride{}
-	mi := &file_agent_proto_msgTypes[26]
+	mi := &file_agent_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1924,7 +2037,7 @@ func (x *CompactConfigOverride) String() string {
 func (*CompactConfigOverride) ProtoMessage() {}
 
 func (x *CompactConfigOverride) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[26]
+	mi := &file_agent_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1937,7 +2050,7 @@ func (x *CompactConfigOverride) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompactConfigOverride.ProtoReflect.Descriptor instead.
 func (*CompactConfigOverride) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{26}
+	return file_agent_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *CompactConfigOverride) GetAppendOnly() bool {
@@ -1986,7 +2099,7 @@ type CompactSessionResponse struct {
 
 func (x *CompactSessionResponse) Reset() {
 	*x = CompactSessionResponse{}
-	mi := &file_agent_proto_msgTypes[27]
+	mi := &file_agent_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1998,7 +2111,7 @@ func (x *CompactSessionResponse) String() string {
 func (*CompactSessionResponse) ProtoMessage() {}
 
 func (x *CompactSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[27]
+	mi := &file_agent_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2011,7 +2124,7 @@ func (x *CompactSessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompactSessionResponse.ProtoReflect.Descriptor instead.
 func (*CompactSessionResponse) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{27}
+	return file_agent_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *CompactSessionResponse) GetCompacted() bool {
@@ -2049,7 +2162,7 @@ type CreateScratchpadRequest struct {
 
 func (x *CreateScratchpadRequest) Reset() {
 	*x = CreateScratchpadRequest{}
-	mi := &file_agent_proto_msgTypes[28]
+	mi := &file_agent_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2061,7 +2174,7 @@ func (x *CreateScratchpadRequest) String() string {
 func (*CreateScratchpadRequest) ProtoMessage() {}
 
 func (x *CreateScratchpadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[28]
+	mi := &file_agent_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2074,7 +2187,7 @@ func (x *CreateScratchpadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateScratchpadRequest.ProtoReflect.Descriptor instead.
 func (*CreateScratchpadRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{28}
+	return file_agent_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *CreateScratchpadRequest) GetAgentId() string {
@@ -2130,7 +2243,7 @@ type CreateScratchpadResponse struct {
 
 func (x *CreateScratchpadResponse) Reset() {
 	*x = CreateScratchpadResponse{}
-	mi := &file_agent_proto_msgTypes[29]
+	mi := &file_agent_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2142,7 +2255,7 @@ func (x *CreateScratchpadResponse) String() string {
 func (*CreateScratchpadResponse) ProtoMessage() {}
 
 func (x *CreateScratchpadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[29]
+	mi := &file_agent_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2155,7 +2268,7 @@ func (x *CreateScratchpadResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateScratchpadResponse.ProtoReflect.Descriptor instead.
 func (*CreateScratchpadResponse) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{29}
+	return file_agent_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *CreateScratchpadResponse) GetEntry() *ScratchpadEntry {
@@ -2190,7 +2303,7 @@ type ScratchpadEntry struct {
 
 func (x *ScratchpadEntry) Reset() {
 	*x = ScratchpadEntry{}
-	mi := &file_agent_proto_msgTypes[30]
+	mi := &file_agent_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2202,7 +2315,7 @@ func (x *ScratchpadEntry) String() string {
 func (*ScratchpadEntry) ProtoMessage() {}
 
 func (x *ScratchpadEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[30]
+	mi := &file_agent_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2215,7 +2328,7 @@ func (x *ScratchpadEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScratchpadEntry.ProtoReflect.Descriptor instead.
 func (*ScratchpadEntry) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{30}
+	return file_agent_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *ScratchpadEntry) GetEntryId() string {
@@ -2294,7 +2407,7 @@ type GetScratchpadRequest struct {
 
 func (x *GetScratchpadRequest) Reset() {
 	*x = GetScratchpadRequest{}
-	mi := &file_agent_proto_msgTypes[31]
+	mi := &file_agent_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2306,7 +2419,7 @@ func (x *GetScratchpadRequest) String() string {
 func (*GetScratchpadRequest) ProtoMessage() {}
 
 func (x *GetScratchpadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[31]
+	mi := &file_agent_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2319,7 +2432,7 @@ func (x *GetScratchpadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetScratchpadRequest.ProtoReflect.Descriptor instead.
 func (*GetScratchpadRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{31}
+	return file_agent_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *GetScratchpadRequest) GetAgentId() string {
@@ -2375,7 +2488,7 @@ type GetScratchpadResponse struct {
 
 func (x *GetScratchpadResponse) Reset() {
 	*x = GetScratchpadResponse{}
-	mi := &file_agent_proto_msgTypes[32]
+	mi := &file_agent_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2387,7 +2500,7 @@ func (x *GetScratchpadResponse) String() string {
 func (*GetScratchpadResponse) ProtoMessage() {}
 
 func (x *GetScratchpadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[32]
+	mi := &file_agent_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2400,7 +2513,7 @@ func (x *GetScratchpadResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetScratchpadResponse.ProtoReflect.Descriptor instead.
 func (*GetScratchpadResponse) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{32}
+	return file_agent_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *GetScratchpadResponse) GetText() string {
@@ -2424,7 +2537,7 @@ type ListScratchpadsRequest struct {
 
 func (x *ListScratchpadsRequest) Reset() {
 	*x = ListScratchpadsRequest{}
-	mi := &file_agent_proto_msgTypes[33]
+	mi := &file_agent_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2436,7 +2549,7 @@ func (x *ListScratchpadsRequest) String() string {
 func (*ListScratchpadsRequest) ProtoMessage() {}
 
 func (x *ListScratchpadsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[33]
+	mi := &file_agent_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2449,7 +2562,7 @@ func (x *ListScratchpadsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListScratchpadsRequest.ProtoReflect.Descriptor instead.
 func (*ListScratchpadsRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{33}
+	return file_agent_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *ListScratchpadsRequest) GetAgentId() string {
@@ -2481,7 +2594,7 @@ type ListScratchpadsResponse struct {
 
 func (x *ListScratchpadsResponse) Reset() {
 	*x = ListScratchpadsResponse{}
-	mi := &file_agent_proto_msgTypes[34]
+	mi := &file_agent_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2493,7 +2606,7 @@ func (x *ListScratchpadsResponse) String() string {
 func (*ListScratchpadsResponse) ProtoMessage() {}
 
 func (x *ListScratchpadsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[34]
+	mi := &file_agent_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2506,7 +2619,7 @@ func (x *ListScratchpadsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListScratchpadsResponse.ProtoReflect.Descriptor instead.
 func (*ListScratchpadsResponse) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{34}
+	return file_agent_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *ListScratchpadsResponse) GetEntries() []*ScratchpadEntry {
@@ -2554,7 +2667,7 @@ type SearchScratchpadRequest struct {
 
 func (x *SearchScratchpadRequest) Reset() {
 	*x = SearchScratchpadRequest{}
-	mi := &file_agent_proto_msgTypes[35]
+	mi := &file_agent_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2566,7 +2679,7 @@ func (x *SearchScratchpadRequest) String() string {
 func (*SearchScratchpadRequest) ProtoMessage() {}
 
 func (x *SearchScratchpadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[35]
+	mi := &file_agent_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2579,7 +2692,7 @@ func (x *SearchScratchpadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SearchScratchpadRequest.ProtoReflect.Descriptor instead.
 func (*SearchScratchpadRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{35}
+	return file_agent_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *SearchScratchpadRequest) GetAgentId() string {
@@ -2650,7 +2763,7 @@ type SearchScratchpadResponse struct {
 
 func (x *SearchScratchpadResponse) Reset() {
 	*x = SearchScratchpadResponse{}
-	mi := &file_agent_proto_msgTypes[36]
+	mi := &file_agent_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2662,7 +2775,7 @@ func (x *SearchScratchpadResponse) String() string {
 func (*SearchScratchpadResponse) ProtoMessage() {}
 
 func (x *SearchScratchpadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[36]
+	mi := &file_agent_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2675,7 +2788,7 @@ func (x *SearchScratchpadResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SearchScratchpadResponse.ProtoReflect.Descriptor instead.
 func (*SearchScratchpadResponse) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{36}
+	return file_agent_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *SearchScratchpadResponse) GetEntryId() string {
@@ -2728,7 +2841,7 @@ type ScratchpadMatch struct {
 
 func (x *ScratchpadMatch) Reset() {
 	*x = ScratchpadMatch{}
-	mi := &file_agent_proto_msgTypes[37]
+	mi := &file_agent_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2740,7 +2853,7 @@ func (x *ScratchpadMatch) String() string {
 func (*ScratchpadMatch) ProtoMessage() {}
 
 func (x *ScratchpadMatch) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[37]
+	mi := &file_agent_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2753,7 +2866,7 @@ func (x *ScratchpadMatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScratchpadMatch.ProtoReflect.Descriptor instead.
 func (*ScratchpadMatch) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{37}
+	return file_agent_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *ScratchpadMatch) GetLine() int32 {
@@ -2795,7 +2908,7 @@ type DiffScratchpadEntriesRequest struct {
 
 func (x *DiffScratchpadEntriesRequest) Reset() {
 	*x = DiffScratchpadEntriesRequest{}
-	mi := &file_agent_proto_msgTypes[38]
+	mi := &file_agent_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2807,7 +2920,7 @@ func (x *DiffScratchpadEntriesRequest) String() string {
 func (*DiffScratchpadEntriesRequest) ProtoMessage() {}
 
 func (x *DiffScratchpadEntriesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[38]
+	mi := &file_agent_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2820,7 +2933,7 @@ func (x *DiffScratchpadEntriesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiffScratchpadEntriesRequest.ProtoReflect.Descriptor instead.
 func (*DiffScratchpadEntriesRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{38}
+	return file_agent_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *DiffScratchpadEntriesRequest) GetAgentId() string {
@@ -2862,7 +2975,7 @@ type DiffScratchpadEntriesResponse struct {
 
 func (x *DiffScratchpadEntriesResponse) Reset() {
 	*x = DiffScratchpadEntriesResponse{}
-	mi := &file_agent_proto_msgTypes[39]
+	mi := &file_agent_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2874,7 +2987,7 @@ func (x *DiffScratchpadEntriesResponse) String() string {
 func (*DiffScratchpadEntriesResponse) ProtoMessage() {}
 
 func (x *DiffScratchpadEntriesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[39]
+	mi := &file_agent_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2887,7 +3000,7 @@ func (x *DiffScratchpadEntriesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiffScratchpadEntriesResponse.ProtoReflect.Descriptor instead.
 func (*DiffScratchpadEntriesResponse) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{39}
+	return file_agent_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *DiffScratchpadEntriesResponse) GetDiff() string {
@@ -2913,7 +3026,7 @@ type DeleteScratchpadRequest struct {
 
 func (x *DeleteScratchpadRequest) Reset() {
 	*x = DeleteScratchpadRequest{}
-	mi := &file_agent_proto_msgTypes[40]
+	mi := &file_agent_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2925,7 +3038,7 @@ func (x *DeleteScratchpadRequest) String() string {
 func (*DeleteScratchpadRequest) ProtoMessage() {}
 
 func (x *DeleteScratchpadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[40]
+	mi := &file_agent_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2938,7 +3051,7 @@ func (x *DeleteScratchpadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteScratchpadRequest.ProtoReflect.Descriptor instead.
 func (*DeleteScratchpadRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{40}
+	return file_agent_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *DeleteScratchpadRequest) GetAgentId() string {
@@ -2971,7 +3084,7 @@ type DeleteScratchpadResponse struct {
 
 func (x *DeleteScratchpadResponse) Reset() {
 	*x = DeleteScratchpadResponse{}
-	mi := &file_agent_proto_msgTypes[41]
+	mi := &file_agent_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2983,7 +3096,7 @@ func (x *DeleteScratchpadResponse) String() string {
 func (*DeleteScratchpadResponse) ProtoMessage() {}
 
 func (x *DeleteScratchpadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[41]
+	mi := &file_agent_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2996,7 +3109,7 @@ func (x *DeleteScratchpadResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteScratchpadResponse.ProtoReflect.Descriptor instead.
 func (*DeleteScratchpadResponse) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{41}
+	return file_agent_proto_rawDescGZIP(), []int{43}
 }
 
 type GenerateTurnStreamRequest struct {
@@ -3012,7 +3125,7 @@ type GenerateTurnStreamRequest struct {
 
 func (x *GenerateTurnStreamRequest) Reset() {
 	*x = GenerateTurnStreamRequest{}
-	mi := &file_agent_proto_msgTypes[42]
+	mi := &file_agent_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3024,7 +3137,7 @@ func (x *GenerateTurnStreamRequest) String() string {
 func (*GenerateTurnStreamRequest) ProtoMessage() {}
 
 func (x *GenerateTurnStreamRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[42]
+	mi := &file_agent_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3037,7 +3150,7 @@ func (x *GenerateTurnStreamRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerateTurnStreamRequest.ProtoReflect.Descriptor instead.
 func (*GenerateTurnStreamRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{42}
+	return file_agent_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *GenerateTurnStreamRequest) GetAgentId() string {
@@ -3071,7 +3184,7 @@ type TurnUsage struct {
 
 func (x *TurnUsage) Reset() {
 	*x = TurnUsage{}
-	mi := &file_agent_proto_msgTypes[43]
+	mi := &file_agent_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3083,7 +3196,7 @@ func (x *TurnUsage) String() string {
 func (*TurnUsage) ProtoMessage() {}
 
 func (x *TurnUsage) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[43]
+	mi := &file_agent_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3096,7 +3209,7 @@ func (x *TurnUsage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TurnUsage.ProtoReflect.Descriptor instead.
 func (*TurnUsage) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{43}
+	return file_agent_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *TurnUsage) GetPromptTokens() int64 {
@@ -3153,7 +3266,7 @@ type ToolCall struct {
 
 func (x *ToolCall) Reset() {
 	*x = ToolCall{}
-	mi := &file_agent_proto_msgTypes[44]
+	mi := &file_agent_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3165,7 +3278,7 @@ func (x *ToolCall) String() string {
 func (*ToolCall) ProtoMessage() {}
 
 func (x *ToolCall) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[44]
+	mi := &file_agent_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3178,7 +3291,7 @@ func (x *ToolCall) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolCall.ProtoReflect.Descriptor instead.
 func (*ToolCall) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{44}
+	return file_agent_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *ToolCall) GetCallId() string {
@@ -3244,7 +3357,7 @@ type ToolCallUpdate struct {
 
 func (x *ToolCallUpdate) Reset() {
 	*x = ToolCallUpdate{}
-	mi := &file_agent_proto_msgTypes[45]
+	mi := &file_agent_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3256,7 +3369,7 @@ func (x *ToolCallUpdate) String() string {
 func (*ToolCallUpdate) ProtoMessage() {}
 
 func (x *ToolCallUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[45]
+	mi := &file_agent_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3269,7 +3382,7 @@ func (x *ToolCallUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolCallUpdate.ProtoReflect.Descriptor instead.
 func (*ToolCallUpdate) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{45}
+	return file_agent_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *ToolCallUpdate) GetCallId() string {
@@ -3342,7 +3455,7 @@ type GenerateTurnStreamResponse struct {
 
 func (x *GenerateTurnStreamResponse) Reset() {
 	*x = GenerateTurnStreamResponse{}
-	mi := &file_agent_proto_msgTypes[46]
+	mi := &file_agent_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3354,7 +3467,7 @@ func (x *GenerateTurnStreamResponse) String() string {
 func (*GenerateTurnStreamResponse) ProtoMessage() {}
 
 func (x *GenerateTurnStreamResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[46]
+	mi := &file_agent_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3367,7 +3480,7 @@ func (x *GenerateTurnStreamResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerateTurnStreamResponse.ProtoReflect.Descriptor instead.
 func (*GenerateTurnStreamResponse) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{46}
+	return file_agent_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *GenerateTurnStreamResponse) GetText() string {
@@ -3419,7 +3532,7 @@ type GenerateTurnRequest struct {
 
 func (x *GenerateTurnRequest) Reset() {
 	*x = GenerateTurnRequest{}
-	mi := &file_agent_proto_msgTypes[47]
+	mi := &file_agent_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3431,7 +3544,7 @@ func (x *GenerateTurnRequest) String() string {
 func (*GenerateTurnRequest) ProtoMessage() {}
 
 func (x *GenerateTurnRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[47]
+	mi := &file_agent_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3444,7 +3557,7 @@ func (x *GenerateTurnRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerateTurnRequest.ProtoReflect.Descriptor instead.
 func (*GenerateTurnRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{47}
+	return file_agent_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *GenerateTurnRequest) GetAgentId() string {
@@ -3474,7 +3587,7 @@ type GenerateTurnResponse struct {
 
 func (x *GenerateTurnResponse) Reset() {
 	*x = GenerateTurnResponse{}
-	mi := &file_agent_proto_msgTypes[48]
+	mi := &file_agent_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3486,7 +3599,7 @@ func (x *GenerateTurnResponse) String() string {
 func (*GenerateTurnResponse) ProtoMessage() {}
 
 func (x *GenerateTurnResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[48]
+	mi := &file_agent_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3499,7 +3612,7 @@ func (x *GenerateTurnResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerateTurnResponse.ProtoReflect.Descriptor instead.
 func (*GenerateTurnResponse) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{48}
+	return file_agent_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *GenerateTurnResponse) GetText() string {
@@ -3535,7 +3648,7 @@ type AddAndGenerateTurnStreamRequest struct {
 
 func (x *AddAndGenerateTurnStreamRequest) Reset() {
 	*x = AddAndGenerateTurnStreamRequest{}
-	mi := &file_agent_proto_msgTypes[49]
+	mi := &file_agent_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3547,7 +3660,7 @@ func (x *AddAndGenerateTurnStreamRequest) String() string {
 func (*AddAndGenerateTurnStreamRequest) ProtoMessage() {}
 
 func (x *AddAndGenerateTurnStreamRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[49]
+	mi := &file_agent_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3560,7 +3673,7 @@ func (x *AddAndGenerateTurnStreamRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddAndGenerateTurnStreamRequest.ProtoReflect.Descriptor instead.
 func (*AddAndGenerateTurnStreamRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{49}
+	return file_agent_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *AddAndGenerateTurnStreamRequest) GetAgentId() string {
@@ -3611,7 +3724,7 @@ type AddAndGenerateTurnStreamResponse struct {
 
 func (x *AddAndGenerateTurnStreamResponse) Reset() {
 	*x = AddAndGenerateTurnStreamResponse{}
-	mi := &file_agent_proto_msgTypes[50]
+	mi := &file_agent_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3623,7 +3736,7 @@ func (x *AddAndGenerateTurnStreamResponse) String() string {
 func (*AddAndGenerateTurnStreamResponse) ProtoMessage() {}
 
 func (x *AddAndGenerateTurnStreamResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[50]
+	mi := &file_agent_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3636,7 +3749,7 @@ func (x *AddAndGenerateTurnStreamResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddAndGenerateTurnStreamResponse.ProtoReflect.Descriptor instead.
 func (*AddAndGenerateTurnStreamResponse) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{50}
+	return file_agent_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *AddAndGenerateTurnStreamResponse) GetText() string {
@@ -3692,7 +3805,7 @@ type AddAndGenerateTurnRequest struct {
 
 func (x *AddAndGenerateTurnRequest) Reset() {
 	*x = AddAndGenerateTurnRequest{}
-	mi := &file_agent_proto_msgTypes[51]
+	mi := &file_agent_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3704,7 +3817,7 @@ func (x *AddAndGenerateTurnRequest) String() string {
 func (*AddAndGenerateTurnRequest) ProtoMessage() {}
 
 func (x *AddAndGenerateTurnRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[51]
+	mi := &file_agent_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3717,7 +3830,7 @@ func (x *AddAndGenerateTurnRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddAndGenerateTurnRequest.ProtoReflect.Descriptor instead.
 func (*AddAndGenerateTurnRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{51}
+	return file_agent_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *AddAndGenerateTurnRequest) GetAgentId() string {
@@ -3763,7 +3876,7 @@ type AddAndGenerateTurnResponse struct {
 
 func (x *AddAndGenerateTurnResponse) Reset() {
 	*x = AddAndGenerateTurnResponse{}
-	mi := &file_agent_proto_msgTypes[52]
+	mi := &file_agent_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3775,7 +3888,7 @@ func (x *AddAndGenerateTurnResponse) String() string {
 func (*AddAndGenerateTurnResponse) ProtoMessage() {}
 
 func (x *AddAndGenerateTurnResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[52]
+	mi := &file_agent_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3788,7 +3901,7 @@ func (x *AddAndGenerateTurnResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddAndGenerateTurnResponse.ProtoReflect.Descriptor instead.
 func (*AddAndGenerateTurnResponse) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{52}
+	return file_agent_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *AddAndGenerateTurnResponse) GetText() string {
@@ -3828,7 +3941,7 @@ type AsideQuestionRequest struct {
 
 func (x *AsideQuestionRequest) Reset() {
 	*x = AsideQuestionRequest{}
-	mi := &file_agent_proto_msgTypes[53]
+	mi := &file_agent_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3840,7 +3953,7 @@ func (x *AsideQuestionRequest) String() string {
 func (*AsideQuestionRequest) ProtoMessage() {}
 
 func (x *AsideQuestionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[53]
+	mi := &file_agent_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3853,7 +3966,7 @@ func (x *AsideQuestionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AsideQuestionRequest.ProtoReflect.Descriptor instead.
 func (*AsideQuestionRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{53}
+	return file_agent_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *AsideQuestionRequest) GetAgentId() string {
@@ -3895,7 +4008,7 @@ type AsideQuestionResponse struct {
 
 func (x *AsideQuestionResponse) Reset() {
 	*x = AsideQuestionResponse{}
-	mi := &file_agent_proto_msgTypes[54]
+	mi := &file_agent_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3907,7 +4020,7 @@ func (x *AsideQuestionResponse) String() string {
 func (*AsideQuestionResponse) ProtoMessage() {}
 
 func (x *AsideQuestionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[54]
+	mi := &file_agent_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3920,7 +4033,7 @@ func (x *AsideQuestionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AsideQuestionResponse.ProtoReflect.Descriptor instead.
 func (*AsideQuestionResponse) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{54}
+	return file_agent_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *AsideQuestionResponse) GetText() string {
@@ -3968,7 +4081,7 @@ type A2AMetadata struct {
 
 func (x *A2AMetadata) Reset() {
 	*x = A2AMetadata{}
-	mi := &file_agent_proto_msgTypes[55]
+	mi := &file_agent_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3980,7 +4093,7 @@ func (x *A2AMetadata) String() string {
 func (*A2AMetadata) ProtoMessage() {}
 
 func (x *A2AMetadata) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[55]
+	mi := &file_agent_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3993,7 +4106,7 @@ func (x *A2AMetadata) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use A2AMetadata.ProtoReflect.Descriptor instead.
 func (*A2AMetadata) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{55}
+	return file_agent_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *A2AMetadata) GetCallerId() string {
@@ -4049,7 +4162,7 @@ type TraceStep struct {
 
 func (x *TraceStep) Reset() {
 	*x = TraceStep{}
-	mi := &file_agent_proto_msgTypes[56]
+	mi := &file_agent_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4061,7 +4174,7 @@ func (x *TraceStep) String() string {
 func (*TraceStep) ProtoMessage() {}
 
 func (x *TraceStep) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[56]
+	mi := &file_agent_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4074,7 +4187,7 @@ func (x *TraceStep) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TraceStep.ProtoReflect.Descriptor instead.
 func (*TraceStep) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{56}
+	return file_agent_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *TraceStep) GetStepIndex() int32 {
@@ -4160,7 +4273,7 @@ type TraceRequest struct {
 
 func (x *TraceRequest) Reset() {
 	*x = TraceRequest{}
-	mi := &file_agent_proto_msgTypes[57]
+	mi := &file_agent_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4172,7 +4285,7 @@ func (x *TraceRequest) String() string {
 func (*TraceRequest) ProtoMessage() {}
 
 func (x *TraceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[57]
+	mi := &file_agent_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4185,7 +4298,7 @@ func (x *TraceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TraceRequest.ProtoReflect.Descriptor instead.
 func (*TraceRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{57}
+	return file_agent_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *TraceRequest) GetAgentId() string {
@@ -4276,7 +4389,7 @@ type TraceResponse struct {
 
 func (x *TraceResponse) Reset() {
 	*x = TraceResponse{}
-	mi := &file_agent_proto_msgTypes[58]
+	mi := &file_agent_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4288,7 +4401,7 @@ func (x *TraceResponse) String() string {
 func (*TraceResponse) ProtoMessage() {}
 
 func (x *TraceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[58]
+	mi := &file_agent_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4301,7 +4414,7 @@ func (x *TraceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TraceResponse.ProtoReflect.Descriptor instead.
 func (*TraceResponse) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{58}
+	return file_agent_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *TraceResponse) GetTargetAgentId() string {
@@ -4356,7 +4469,7 @@ type ReadSessionEventsRequest struct {
 
 func (x *ReadSessionEventsRequest) Reset() {
 	*x = ReadSessionEventsRequest{}
-	mi := &file_agent_proto_msgTypes[59]
+	mi := &file_agent_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4368,7 +4481,7 @@ func (x *ReadSessionEventsRequest) String() string {
 func (*ReadSessionEventsRequest) ProtoMessage() {}
 
 func (x *ReadSessionEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[59]
+	mi := &file_agent_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4381,7 +4494,7 @@ func (x *ReadSessionEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadSessionEventsRequest.ProtoReflect.Descriptor instead.
 func (*ReadSessionEventsRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{59}
+	return file_agent_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *ReadSessionEventsRequest) GetAgentId() string {
@@ -4501,7 +4614,7 @@ type ReadSessionEventsResponse struct {
 
 func (x *ReadSessionEventsResponse) Reset() {
 	*x = ReadSessionEventsResponse{}
-	mi := &file_agent_proto_msgTypes[60]
+	mi := &file_agent_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4513,7 +4626,7 @@ func (x *ReadSessionEventsResponse) String() string {
 func (*ReadSessionEventsResponse) ProtoMessage() {}
 
 func (x *ReadSessionEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[60]
+	mi := &file_agent_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4526,7 +4639,7 @@ func (x *ReadSessionEventsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadSessionEventsResponse.ProtoReflect.Descriptor instead.
 func (*ReadSessionEventsResponse) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{60}
+	return file_agent_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *ReadSessionEventsResponse) GetEvents() []*SessionEvent {
@@ -4594,7 +4707,7 @@ type SubscribeSessionRequest struct {
 
 func (x *SubscribeSessionRequest) Reset() {
 	*x = SubscribeSessionRequest{}
-	mi := &file_agent_proto_msgTypes[61]
+	mi := &file_agent_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4606,7 +4719,7 @@ func (x *SubscribeSessionRequest) String() string {
 func (*SubscribeSessionRequest) ProtoMessage() {}
 
 func (x *SubscribeSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[61]
+	mi := &file_agent_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4619,7 +4732,7 @@ func (x *SubscribeSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubscribeSessionRequest.ProtoReflect.Descriptor instead.
 func (*SubscribeSessionRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{61}
+	return file_agent_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *SubscribeSessionRequest) GetAgentId() string {
@@ -4713,7 +4826,7 @@ type SubscribeSessionResponse struct {
 
 func (x *SubscribeSessionResponse) Reset() {
 	*x = SubscribeSessionResponse{}
-	mi := &file_agent_proto_msgTypes[62]
+	mi := &file_agent_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4725,7 +4838,7 @@ func (x *SubscribeSessionResponse) String() string {
 func (*SubscribeSessionResponse) ProtoMessage() {}
 
 func (x *SubscribeSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[62]
+	mi := &file_agent_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4738,7 +4851,7 @@ func (x *SubscribeSessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubscribeSessionResponse.ProtoReflect.Descriptor instead.
 func (*SubscribeSessionResponse) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{62}
+	return file_agent_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *SubscribeSessionResponse) GetEvent() *SessionEvent {
@@ -4787,7 +4900,7 @@ type CompactionEvent struct {
 
 func (x *CompactionEvent) Reset() {
 	*x = CompactionEvent{}
-	mi := &file_agent_proto_msgTypes[63]
+	mi := &file_agent_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4799,7 +4912,7 @@ func (x *CompactionEvent) String() string {
 func (*CompactionEvent) ProtoMessage() {}
 
 func (x *CompactionEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[63]
+	mi := &file_agent_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4812,7 +4925,7 @@ func (x *CompactionEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompactionEvent.ProtoReflect.Descriptor instead.
 func (*CompactionEvent) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{63}
+	return file_agent_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *CompactionEvent) GetBaselineSeq() int64 {
@@ -4897,7 +5010,7 @@ type SessionEvent struct {
 
 func (x *SessionEvent) Reset() {
 	*x = SessionEvent{}
-	mi := &file_agent_proto_msgTypes[64]
+	mi := &file_agent_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4909,7 +5022,7 @@ func (x *SessionEvent) String() string {
 func (*SessionEvent) ProtoMessage() {}
 
 func (x *SessionEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[64]
+	mi := &file_agent_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4922,7 +5035,7 @@ func (x *SessionEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionEvent.ProtoReflect.Descriptor instead.
 func (*SessionEvent) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{64}
+	return file_agent_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *SessionEvent) GetSeq() int64 {
@@ -5193,7 +5306,14 @@ const file_agent_proto_rawDesc = "" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12#\n" +
 	"\rworkspace_dir\x18\x02 \x01(\tR\fworkspaceDir\"@\n" +
 	"\x17StripSignaturesResponse\x12%\n" +
-	"\x0emodified_turns\x18\x01 \x01(\x05R\rmodifiedTurns\"\x84\x02\n" +
+	"\x0emodified_turns\x18\x01 \x01(\x05R\rmodifiedTurns\"V\n" +
+	"\x14StripThinkingRequest\x12\x19\n" +
+	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12#\n" +
+	"\rworkspace_dir\x18\x02 \x01(\tR\fworkspaceDir\"_\n" +
+	"\x15StripThinkingResponse\x12%\n" +
+	"\x0emodified_turns\x18\x01 \x01(\x05R\rmodifiedTurns\x12\x1f\n" +
+	"\vbackup_path\x18\x02 \x01(\tR\n" +
+	"backupPath\"\x84\x02\n" +
 	"\x15CompactSessionRequest\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x14\n" +
 	"\x05force\x18\x02 \x01(\bR\x05force\x12Q\n" +
@@ -5435,7 +5555,7 @@ const file_agent_proto_rawDesc = "" +
 	"\bprogress\x18\t \x01(\tH\x00R\bprogress\x124\n" +
 	"\x05usage\x18\n" +
 	" \x01(\v2\x1c.wackypub.agent.v1.TurnUsageH\x00R\x05usageB\a\n" +
-	"\x05event2\xb2\x15\n" +
+	"\x05event2\x96\x16\n" +
 	"\fAgentService\x12Y\n" +
 	"\n" +
 	"ListAgents\x12$.wackypub.agent.v1.ListAgentsRequest\x1a%.wackypub.agent.v1.ListAgentsResponse\x12_\n" +
@@ -5450,7 +5570,8 @@ const file_agent_proto_rawDesc = "" +
 	"\bAddMedia\x12\".wackypub.agent.v1.AddMediaRequest\x1a#.wackypub.agent.v1.AddMediaResponse\x12Y\n" +
 	"\n" +
 	"CancelTurn\x12$.wackypub.agent.v1.CancelTurnRequest\x1a%.wackypub.agent.v1.CancelTurnResponse\x12h\n" +
-	"\x0fStripSignatures\x12).wackypub.agent.v1.StripSignaturesRequest\x1a*.wackypub.agent.v1.StripSignaturesResponse\x12e\n" +
+	"\x0fStripSignatures\x12).wackypub.agent.v1.StripSignaturesRequest\x1a*.wackypub.agent.v1.StripSignaturesResponse\x12b\n" +
+	"\rStripThinking\x12'.wackypub.agent.v1.StripThinkingRequest\x1a(.wackypub.agent.v1.StripThinkingResponse\x12e\n" +
 	"\x0eCompactSession\x12(.wackypub.agent.v1.CompactSessionRequest\x1a).wackypub.agent.v1.CompactSessionResponse\x12k\n" +
 	"\x10CreateScratchpad\x12*.wackypub.agent.v1.CreateScratchpadRequest\x1a+.wackypub.agent.v1.CreateScratchpadResponse\x12b\n" +
 	"\rGetScratchpad\x12'.wackypub.agent.v1.GetScratchpadRequest\x1a(.wackypub.agent.v1.GetScratchpadResponse\x12h\n" +
@@ -5479,7 +5600,7 @@ func file_agent_proto_rawDescGZIP() []byte {
 	return file_agent_proto_rawDescData
 }
 
-var file_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 66)
+var file_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 68)
 var file_agent_proto_goTypes = []any{
 	(*ListAgentsRequest)(nil),                // 0: wackypub.agent.v1.ListAgentsRequest
 	(*ListAgentsResponse)(nil),               // 1: wackypub.agent.v1.ListAgentsResponse
@@ -5506,86 +5627,88 @@ var file_agent_proto_goTypes = []any{
 	(*CancelTurnResponse)(nil),               // 22: wackypub.agent.v1.CancelTurnResponse
 	(*StripSignaturesRequest)(nil),           // 23: wackypub.agent.v1.StripSignaturesRequest
 	(*StripSignaturesResponse)(nil),          // 24: wackypub.agent.v1.StripSignaturesResponse
-	(*CompactSessionRequest)(nil),            // 25: wackypub.agent.v1.CompactSessionRequest
-	(*CompactConfigOverride)(nil),            // 26: wackypub.agent.v1.CompactConfigOverride
-	(*CompactSessionResponse)(nil),           // 27: wackypub.agent.v1.CompactSessionResponse
-	(*CreateScratchpadRequest)(nil),          // 28: wackypub.agent.v1.CreateScratchpadRequest
-	(*CreateScratchpadResponse)(nil),         // 29: wackypub.agent.v1.CreateScratchpadResponse
-	(*ScratchpadEntry)(nil),                  // 30: wackypub.agent.v1.ScratchpadEntry
-	(*GetScratchpadRequest)(nil),             // 31: wackypub.agent.v1.GetScratchpadRequest
-	(*GetScratchpadResponse)(nil),            // 32: wackypub.agent.v1.GetScratchpadResponse
-	(*ListScratchpadsRequest)(nil),           // 33: wackypub.agent.v1.ListScratchpadsRequest
-	(*ListScratchpadsResponse)(nil),          // 34: wackypub.agent.v1.ListScratchpadsResponse
-	(*SearchScratchpadRequest)(nil),          // 35: wackypub.agent.v1.SearchScratchpadRequest
-	(*SearchScratchpadResponse)(nil),         // 36: wackypub.agent.v1.SearchScratchpadResponse
-	(*ScratchpadMatch)(nil),                  // 37: wackypub.agent.v1.ScratchpadMatch
-	(*DiffScratchpadEntriesRequest)(nil),     // 38: wackypub.agent.v1.DiffScratchpadEntriesRequest
-	(*DiffScratchpadEntriesResponse)(nil),    // 39: wackypub.agent.v1.DiffScratchpadEntriesResponse
-	(*DeleteScratchpadRequest)(nil),          // 40: wackypub.agent.v1.DeleteScratchpadRequest
-	(*DeleteScratchpadResponse)(nil),         // 41: wackypub.agent.v1.DeleteScratchpadResponse
-	(*GenerateTurnStreamRequest)(nil),        // 42: wackypub.agent.v1.GenerateTurnStreamRequest
-	(*TurnUsage)(nil),                        // 43: wackypub.agent.v1.TurnUsage
-	(*ToolCall)(nil),                         // 44: wackypub.agent.v1.ToolCall
-	(*ToolCallUpdate)(nil),                   // 45: wackypub.agent.v1.ToolCallUpdate
-	(*GenerateTurnStreamResponse)(nil),       // 46: wackypub.agent.v1.GenerateTurnStreamResponse
-	(*GenerateTurnRequest)(nil),              // 47: wackypub.agent.v1.GenerateTurnRequest
-	(*GenerateTurnResponse)(nil),             // 48: wackypub.agent.v1.GenerateTurnResponse
-	(*AddAndGenerateTurnStreamRequest)(nil),  // 49: wackypub.agent.v1.AddAndGenerateTurnStreamRequest
-	(*AddAndGenerateTurnStreamResponse)(nil), // 50: wackypub.agent.v1.AddAndGenerateTurnStreamResponse
-	(*AddAndGenerateTurnRequest)(nil),        // 51: wackypub.agent.v1.AddAndGenerateTurnRequest
-	(*AddAndGenerateTurnResponse)(nil),       // 52: wackypub.agent.v1.AddAndGenerateTurnResponse
-	(*AsideQuestionRequest)(nil),             // 53: wackypub.agent.v1.AsideQuestionRequest
-	(*AsideQuestionResponse)(nil),            // 54: wackypub.agent.v1.AsideQuestionResponse
-	(*A2AMetadata)(nil),                      // 55: wackypub.agent.v1.A2AMetadata
-	(*TraceStep)(nil),                        // 56: wackypub.agent.v1.TraceStep
-	(*TraceRequest)(nil),                     // 57: wackypub.agent.v1.TraceRequest
-	(*TraceResponse)(nil),                    // 58: wackypub.agent.v1.TraceResponse
-	(*ReadSessionEventsRequest)(nil),         // 59: wackypub.agent.v1.ReadSessionEventsRequest
-	(*ReadSessionEventsResponse)(nil),        // 60: wackypub.agent.v1.ReadSessionEventsResponse
-	(*SubscribeSessionRequest)(nil),          // 61: wackypub.agent.v1.SubscribeSessionRequest
-	(*SubscribeSessionResponse)(nil),         // 62: wackypub.agent.v1.SubscribeSessionResponse
-	(*CompactionEvent)(nil),                  // 63: wackypub.agent.v1.CompactionEvent
-	(*SessionEvent)(nil),                     // 64: wackypub.agent.v1.SessionEvent
-	nil,                                      // 65: wackypub.agent.v1.A2AMetadata.MetadataEntry
-	(*timestamppb.Timestamp)(nil),            // 66: google.protobuf.Timestamp
+	(*StripThinkingRequest)(nil),             // 25: wackypub.agent.v1.StripThinkingRequest
+	(*StripThinkingResponse)(nil),            // 26: wackypub.agent.v1.StripThinkingResponse
+	(*CompactSessionRequest)(nil),            // 27: wackypub.agent.v1.CompactSessionRequest
+	(*CompactConfigOverride)(nil),            // 28: wackypub.agent.v1.CompactConfigOverride
+	(*CompactSessionResponse)(nil),           // 29: wackypub.agent.v1.CompactSessionResponse
+	(*CreateScratchpadRequest)(nil),          // 30: wackypub.agent.v1.CreateScratchpadRequest
+	(*CreateScratchpadResponse)(nil),         // 31: wackypub.agent.v1.CreateScratchpadResponse
+	(*ScratchpadEntry)(nil),                  // 32: wackypub.agent.v1.ScratchpadEntry
+	(*GetScratchpadRequest)(nil),             // 33: wackypub.agent.v1.GetScratchpadRequest
+	(*GetScratchpadResponse)(nil),            // 34: wackypub.agent.v1.GetScratchpadResponse
+	(*ListScratchpadsRequest)(nil),           // 35: wackypub.agent.v1.ListScratchpadsRequest
+	(*ListScratchpadsResponse)(nil),          // 36: wackypub.agent.v1.ListScratchpadsResponse
+	(*SearchScratchpadRequest)(nil),          // 37: wackypub.agent.v1.SearchScratchpadRequest
+	(*SearchScratchpadResponse)(nil),         // 38: wackypub.agent.v1.SearchScratchpadResponse
+	(*ScratchpadMatch)(nil),                  // 39: wackypub.agent.v1.ScratchpadMatch
+	(*DiffScratchpadEntriesRequest)(nil),     // 40: wackypub.agent.v1.DiffScratchpadEntriesRequest
+	(*DiffScratchpadEntriesResponse)(nil),    // 41: wackypub.agent.v1.DiffScratchpadEntriesResponse
+	(*DeleteScratchpadRequest)(nil),          // 42: wackypub.agent.v1.DeleteScratchpadRequest
+	(*DeleteScratchpadResponse)(nil),         // 43: wackypub.agent.v1.DeleteScratchpadResponse
+	(*GenerateTurnStreamRequest)(nil),        // 44: wackypub.agent.v1.GenerateTurnStreamRequest
+	(*TurnUsage)(nil),                        // 45: wackypub.agent.v1.TurnUsage
+	(*ToolCall)(nil),                         // 46: wackypub.agent.v1.ToolCall
+	(*ToolCallUpdate)(nil),                   // 47: wackypub.agent.v1.ToolCallUpdate
+	(*GenerateTurnStreamResponse)(nil),       // 48: wackypub.agent.v1.GenerateTurnStreamResponse
+	(*GenerateTurnRequest)(nil),              // 49: wackypub.agent.v1.GenerateTurnRequest
+	(*GenerateTurnResponse)(nil),             // 50: wackypub.agent.v1.GenerateTurnResponse
+	(*AddAndGenerateTurnStreamRequest)(nil),  // 51: wackypub.agent.v1.AddAndGenerateTurnStreamRequest
+	(*AddAndGenerateTurnStreamResponse)(nil), // 52: wackypub.agent.v1.AddAndGenerateTurnStreamResponse
+	(*AddAndGenerateTurnRequest)(nil),        // 53: wackypub.agent.v1.AddAndGenerateTurnRequest
+	(*AddAndGenerateTurnResponse)(nil),       // 54: wackypub.agent.v1.AddAndGenerateTurnResponse
+	(*AsideQuestionRequest)(nil),             // 55: wackypub.agent.v1.AsideQuestionRequest
+	(*AsideQuestionResponse)(nil),            // 56: wackypub.agent.v1.AsideQuestionResponse
+	(*A2AMetadata)(nil),                      // 57: wackypub.agent.v1.A2AMetadata
+	(*TraceStep)(nil),                        // 58: wackypub.agent.v1.TraceStep
+	(*TraceRequest)(nil),                     // 59: wackypub.agent.v1.TraceRequest
+	(*TraceResponse)(nil),                    // 60: wackypub.agent.v1.TraceResponse
+	(*ReadSessionEventsRequest)(nil),         // 61: wackypub.agent.v1.ReadSessionEventsRequest
+	(*ReadSessionEventsResponse)(nil),        // 62: wackypub.agent.v1.ReadSessionEventsResponse
+	(*SubscribeSessionRequest)(nil),          // 63: wackypub.agent.v1.SubscribeSessionRequest
+	(*SubscribeSessionResponse)(nil),         // 64: wackypub.agent.v1.SubscribeSessionResponse
+	(*CompactionEvent)(nil),                  // 65: wackypub.agent.v1.CompactionEvent
+	(*SessionEvent)(nil),                     // 66: wackypub.agent.v1.SessionEvent
+	nil,                                      // 67: wackypub.agent.v1.A2AMetadata.MetadataEntry
+	(*timestamppb.Timestamp)(nil),            // 68: google.protobuf.Timestamp
 }
 var file_agent_proto_depIdxs = []int32{
 	6,  // 0: wackypub.agent.v1.ReadSessionResponse.turns:type_name -> wackypub.agent.v1.SessionTurn
 	7,  // 1: wackypub.agent.v1.SessionTurn.parts:type_name -> wackypub.agent.v1.SessionPart
 	16, // 2: wackypub.agent.v1.InspectAgentLocksResponse.observations:type_name -> wackypub.agent.v1.AgentLockObservation
-	66, // 3: wackypub.agent.v1.AgentLockObservation.lock_held_since:type_name -> google.protobuf.Timestamp
-	66, // 4: wackypub.agent.v1.AgentLockObservation.last_write:type_name -> google.protobuf.Timestamp
+	68, // 3: wackypub.agent.v1.AgentLockObservation.lock_held_since:type_name -> google.protobuf.Timestamp
+	68, // 4: wackypub.agent.v1.AgentLockObservation.last_write:type_name -> google.protobuf.Timestamp
 	6,  // 5: wackypub.agent.v1.AddUserTurnResponse.turn:type_name -> wackypub.agent.v1.SessionTurn
-	43, // 6: wackypub.agent.v1.AddUserTurnResponse.usage:type_name -> wackypub.agent.v1.TurnUsage
+	45, // 6: wackypub.agent.v1.AddUserTurnResponse.usage:type_name -> wackypub.agent.v1.TurnUsage
 	6,  // 7: wackypub.agent.v1.AddMediaResponse.turn:type_name -> wackypub.agent.v1.SessionTurn
-	26, // 8: wackypub.agent.v1.CompactSessionRequest.config_override:type_name -> wackypub.agent.v1.CompactConfigOverride
-	30, // 9: wackypub.agent.v1.CreateScratchpadResponse.entry:type_name -> wackypub.agent.v1.ScratchpadEntry
-	30, // 10: wackypub.agent.v1.ListScratchpadsResponse.entries:type_name -> wackypub.agent.v1.ScratchpadEntry
-	37, // 11: wackypub.agent.v1.SearchScratchpadResponse.matches:type_name -> wackypub.agent.v1.ScratchpadMatch
-	43, // 12: wackypub.agent.v1.GenerateTurnStreamResponse.usage:type_name -> wackypub.agent.v1.TurnUsage
-	44, // 13: wackypub.agent.v1.GenerateTurnStreamResponse.tool_call:type_name -> wackypub.agent.v1.ToolCall
-	45, // 14: wackypub.agent.v1.GenerateTurnStreamResponse.tool_call_update:type_name -> wackypub.agent.v1.ToolCallUpdate
-	43, // 15: wackypub.agent.v1.GenerateTurnResponse.usage:type_name -> wackypub.agent.v1.TurnUsage
-	55, // 16: wackypub.agent.v1.AddAndGenerateTurnStreamRequest.a2a_metadata:type_name -> wackypub.agent.v1.A2AMetadata
-	43, // 17: wackypub.agent.v1.AddAndGenerateTurnStreamResponse.usage:type_name -> wackypub.agent.v1.TurnUsage
-	44, // 18: wackypub.agent.v1.AddAndGenerateTurnStreamResponse.tool_call:type_name -> wackypub.agent.v1.ToolCall
-	45, // 19: wackypub.agent.v1.AddAndGenerateTurnStreamResponse.tool_call_update:type_name -> wackypub.agent.v1.ToolCallUpdate
-	55, // 20: wackypub.agent.v1.AddAndGenerateTurnRequest.a2a_metadata:type_name -> wackypub.agent.v1.A2AMetadata
-	43, // 21: wackypub.agent.v1.AddAndGenerateTurnResponse.usage:type_name -> wackypub.agent.v1.TurnUsage
-	43, // 22: wackypub.agent.v1.AsideQuestionResponse.usage:type_name -> wackypub.agent.v1.TurnUsage
-	65, // 23: wackypub.agent.v1.A2AMetadata.metadata:type_name -> wackypub.agent.v1.A2AMetadata.MetadataEntry
-	55, // 24: wackypub.agent.v1.TraceStep.a2a_metadata:type_name -> wackypub.agent.v1.A2AMetadata
+	28, // 8: wackypub.agent.v1.CompactSessionRequest.config_override:type_name -> wackypub.agent.v1.CompactConfigOverride
+	32, // 9: wackypub.agent.v1.CreateScratchpadResponse.entry:type_name -> wackypub.agent.v1.ScratchpadEntry
+	32, // 10: wackypub.agent.v1.ListScratchpadsResponse.entries:type_name -> wackypub.agent.v1.ScratchpadEntry
+	39, // 11: wackypub.agent.v1.SearchScratchpadResponse.matches:type_name -> wackypub.agent.v1.ScratchpadMatch
+	45, // 12: wackypub.agent.v1.GenerateTurnStreamResponse.usage:type_name -> wackypub.agent.v1.TurnUsage
+	46, // 13: wackypub.agent.v1.GenerateTurnStreamResponse.tool_call:type_name -> wackypub.agent.v1.ToolCall
+	47, // 14: wackypub.agent.v1.GenerateTurnStreamResponse.tool_call_update:type_name -> wackypub.agent.v1.ToolCallUpdate
+	45, // 15: wackypub.agent.v1.GenerateTurnResponse.usage:type_name -> wackypub.agent.v1.TurnUsage
+	57, // 16: wackypub.agent.v1.AddAndGenerateTurnStreamRequest.a2a_metadata:type_name -> wackypub.agent.v1.A2AMetadata
+	45, // 17: wackypub.agent.v1.AddAndGenerateTurnStreamResponse.usage:type_name -> wackypub.agent.v1.TurnUsage
+	46, // 18: wackypub.agent.v1.AddAndGenerateTurnStreamResponse.tool_call:type_name -> wackypub.agent.v1.ToolCall
+	47, // 19: wackypub.agent.v1.AddAndGenerateTurnStreamResponse.tool_call_update:type_name -> wackypub.agent.v1.ToolCallUpdate
+	57, // 20: wackypub.agent.v1.AddAndGenerateTurnRequest.a2a_metadata:type_name -> wackypub.agent.v1.A2AMetadata
+	45, // 21: wackypub.agent.v1.AddAndGenerateTurnResponse.usage:type_name -> wackypub.agent.v1.TurnUsage
+	45, // 22: wackypub.agent.v1.AsideQuestionResponse.usage:type_name -> wackypub.agent.v1.TurnUsage
+	67, // 23: wackypub.agent.v1.A2AMetadata.metadata:type_name -> wackypub.agent.v1.A2AMetadata.MetadataEntry
+	57, // 24: wackypub.agent.v1.TraceStep.a2a_metadata:type_name -> wackypub.agent.v1.A2AMetadata
 	6,  // 25: wackypub.agent.v1.TraceStep.turn_contents:type_name -> wackypub.agent.v1.SessionTurn
-	56, // 26: wackypub.agent.v1.TraceResponse.steps:type_name -> wackypub.agent.v1.TraceStep
-	64, // 27: wackypub.agent.v1.ReadSessionEventsResponse.events:type_name -> wackypub.agent.v1.SessionEvent
-	64, // 28: wackypub.agent.v1.SubscribeSessionResponse.event:type_name -> wackypub.agent.v1.SessionEvent
+	58, // 26: wackypub.agent.v1.TraceResponse.steps:type_name -> wackypub.agent.v1.TraceStep
+	66, // 27: wackypub.agent.v1.ReadSessionEventsResponse.events:type_name -> wackypub.agent.v1.SessionEvent
+	66, // 28: wackypub.agent.v1.SubscribeSessionResponse.event:type_name -> wackypub.agent.v1.SessionEvent
 	6,  // 29: wackypub.agent.v1.CompactionEvent.turn:type_name -> wackypub.agent.v1.SessionTurn
-	66, // 30: wackypub.agent.v1.SessionEvent.timestamp:type_name -> google.protobuf.Timestamp
+	68, // 30: wackypub.agent.v1.SessionEvent.timestamp:type_name -> google.protobuf.Timestamp
 	6,  // 31: wackypub.agent.v1.SessionEvent.turn:type_name -> wackypub.agent.v1.SessionTurn
-	44, // 32: wackypub.agent.v1.SessionEvent.tool_call:type_name -> wackypub.agent.v1.ToolCall
-	45, // 33: wackypub.agent.v1.SessionEvent.tool_call_update:type_name -> wackypub.agent.v1.ToolCallUpdate
-	63, // 34: wackypub.agent.v1.SessionEvent.compaction:type_name -> wackypub.agent.v1.CompactionEvent
-	43, // 35: wackypub.agent.v1.SessionEvent.usage:type_name -> wackypub.agent.v1.TurnUsage
+	46, // 32: wackypub.agent.v1.SessionEvent.tool_call:type_name -> wackypub.agent.v1.ToolCall
+	47, // 33: wackypub.agent.v1.SessionEvent.tool_call_update:type_name -> wackypub.agent.v1.ToolCallUpdate
+	65, // 34: wackypub.agent.v1.SessionEvent.compaction:type_name -> wackypub.agent.v1.CompactionEvent
+	45, // 35: wackypub.agent.v1.SessionEvent.usage:type_name -> wackypub.agent.v1.TurnUsage
 	0,  // 36: wackypub.agent.v1.AgentService.ListAgents:input_type -> wackypub.agent.v1.ListAgentsRequest
 	2,  // 37: wackypub.agent.v1.AgentService.InspectAgent:input_type -> wackypub.agent.v1.InspectAgentRequest
 	4,  // 38: wackypub.agent.v1.AgentService.ReadSession:input_type -> wackypub.agent.v1.ReadSessionRequest
@@ -5597,49 +5720,51 @@ var file_agent_proto_depIdxs = []int32{
 	19, // 44: wackypub.agent.v1.AgentService.AddMedia:input_type -> wackypub.agent.v1.AddMediaRequest
 	21, // 45: wackypub.agent.v1.AgentService.CancelTurn:input_type -> wackypub.agent.v1.CancelTurnRequest
 	23, // 46: wackypub.agent.v1.AgentService.StripSignatures:input_type -> wackypub.agent.v1.StripSignaturesRequest
-	25, // 47: wackypub.agent.v1.AgentService.CompactSession:input_type -> wackypub.agent.v1.CompactSessionRequest
-	28, // 48: wackypub.agent.v1.AgentService.CreateScratchpad:input_type -> wackypub.agent.v1.CreateScratchpadRequest
-	31, // 49: wackypub.agent.v1.AgentService.GetScratchpad:input_type -> wackypub.agent.v1.GetScratchpadRequest
-	33, // 50: wackypub.agent.v1.AgentService.ListScratchpads:input_type -> wackypub.agent.v1.ListScratchpadsRequest
-	35, // 51: wackypub.agent.v1.AgentService.SearchScratchpad:input_type -> wackypub.agent.v1.SearchScratchpadRequest
-	38, // 52: wackypub.agent.v1.AgentService.DiffScratchpadEntries:input_type -> wackypub.agent.v1.DiffScratchpadEntriesRequest
-	40, // 53: wackypub.agent.v1.AgentService.DeleteScratchpad:input_type -> wackypub.agent.v1.DeleteScratchpadRequest
-	42, // 54: wackypub.agent.v1.AgentService.GenerateTurnStream:input_type -> wackypub.agent.v1.GenerateTurnStreamRequest
-	47, // 55: wackypub.agent.v1.AgentService.GenerateTurn:input_type -> wackypub.agent.v1.GenerateTurnRequest
-	49, // 56: wackypub.agent.v1.AgentService.AddAndGenerateTurnStream:input_type -> wackypub.agent.v1.AddAndGenerateTurnStreamRequest
-	51, // 57: wackypub.agent.v1.AgentService.AddAndGenerateTurn:input_type -> wackypub.agent.v1.AddAndGenerateTurnRequest
-	53, // 58: wackypub.agent.v1.AgentService.AsideQuestion:input_type -> wackypub.agent.v1.AsideQuestionRequest
-	57, // 59: wackypub.agent.v1.AgentService.Trace:input_type -> wackypub.agent.v1.TraceRequest
-	59, // 60: wackypub.agent.v1.AgentService.ReadSessionEvents:input_type -> wackypub.agent.v1.ReadSessionEventsRequest
-	61, // 61: wackypub.agent.v1.AgentService.SubscribeSession:input_type -> wackypub.agent.v1.SubscribeSessionRequest
-	1,  // 62: wackypub.agent.v1.AgentService.ListAgents:output_type -> wackypub.agent.v1.ListAgentsResponse
-	3,  // 63: wackypub.agent.v1.AgentService.InspectAgent:output_type -> wackypub.agent.v1.InspectAgentResponse
-	5,  // 64: wackypub.agent.v1.AgentService.ReadSession:output_type -> wackypub.agent.v1.ReadSessionResponse
-	9,  // 65: wackypub.agent.v1.AgentService.ReadMemory:output_type -> wackypub.agent.v1.ReadMemoryResponse
-	11, // 66: wackypub.agent.v1.AgentService.RenderSystemPrompt:output_type -> wackypub.agent.v1.RenderSystemPromptResponse
-	13, // 67: wackypub.agent.v1.AgentService.InspectSessionContext:output_type -> wackypub.agent.v1.InspectSessionContextResponse
-	15, // 68: wackypub.agent.v1.AgentService.InspectAgentLocks:output_type -> wackypub.agent.v1.InspectAgentLocksResponse
-	18, // 69: wackypub.agent.v1.AgentService.AddUserTurn:output_type -> wackypub.agent.v1.AddUserTurnResponse
-	20, // 70: wackypub.agent.v1.AgentService.AddMedia:output_type -> wackypub.agent.v1.AddMediaResponse
-	22, // 71: wackypub.agent.v1.AgentService.CancelTurn:output_type -> wackypub.agent.v1.CancelTurnResponse
-	24, // 72: wackypub.agent.v1.AgentService.StripSignatures:output_type -> wackypub.agent.v1.StripSignaturesResponse
-	27, // 73: wackypub.agent.v1.AgentService.CompactSession:output_type -> wackypub.agent.v1.CompactSessionResponse
-	29, // 74: wackypub.agent.v1.AgentService.CreateScratchpad:output_type -> wackypub.agent.v1.CreateScratchpadResponse
-	32, // 75: wackypub.agent.v1.AgentService.GetScratchpad:output_type -> wackypub.agent.v1.GetScratchpadResponse
-	34, // 76: wackypub.agent.v1.AgentService.ListScratchpads:output_type -> wackypub.agent.v1.ListScratchpadsResponse
-	36, // 77: wackypub.agent.v1.AgentService.SearchScratchpad:output_type -> wackypub.agent.v1.SearchScratchpadResponse
-	39, // 78: wackypub.agent.v1.AgentService.DiffScratchpadEntries:output_type -> wackypub.agent.v1.DiffScratchpadEntriesResponse
-	41, // 79: wackypub.agent.v1.AgentService.DeleteScratchpad:output_type -> wackypub.agent.v1.DeleteScratchpadResponse
-	46, // 80: wackypub.agent.v1.AgentService.GenerateTurnStream:output_type -> wackypub.agent.v1.GenerateTurnStreamResponse
-	48, // 81: wackypub.agent.v1.AgentService.GenerateTurn:output_type -> wackypub.agent.v1.GenerateTurnResponse
-	50, // 82: wackypub.agent.v1.AgentService.AddAndGenerateTurnStream:output_type -> wackypub.agent.v1.AddAndGenerateTurnStreamResponse
-	52, // 83: wackypub.agent.v1.AgentService.AddAndGenerateTurn:output_type -> wackypub.agent.v1.AddAndGenerateTurnResponse
-	54, // 84: wackypub.agent.v1.AgentService.AsideQuestion:output_type -> wackypub.agent.v1.AsideQuestionResponse
-	58, // 85: wackypub.agent.v1.AgentService.Trace:output_type -> wackypub.agent.v1.TraceResponse
-	60, // 86: wackypub.agent.v1.AgentService.ReadSessionEvents:output_type -> wackypub.agent.v1.ReadSessionEventsResponse
-	62, // 87: wackypub.agent.v1.AgentService.SubscribeSession:output_type -> wackypub.agent.v1.SubscribeSessionResponse
-	62, // [62:88] is the sub-list for method output_type
-	36, // [36:62] is the sub-list for method input_type
+	25, // 47: wackypub.agent.v1.AgentService.StripThinking:input_type -> wackypub.agent.v1.StripThinkingRequest
+	27, // 48: wackypub.agent.v1.AgentService.CompactSession:input_type -> wackypub.agent.v1.CompactSessionRequest
+	30, // 49: wackypub.agent.v1.AgentService.CreateScratchpad:input_type -> wackypub.agent.v1.CreateScratchpadRequest
+	33, // 50: wackypub.agent.v1.AgentService.GetScratchpad:input_type -> wackypub.agent.v1.GetScratchpadRequest
+	35, // 51: wackypub.agent.v1.AgentService.ListScratchpads:input_type -> wackypub.agent.v1.ListScratchpadsRequest
+	37, // 52: wackypub.agent.v1.AgentService.SearchScratchpad:input_type -> wackypub.agent.v1.SearchScratchpadRequest
+	40, // 53: wackypub.agent.v1.AgentService.DiffScratchpadEntries:input_type -> wackypub.agent.v1.DiffScratchpadEntriesRequest
+	42, // 54: wackypub.agent.v1.AgentService.DeleteScratchpad:input_type -> wackypub.agent.v1.DeleteScratchpadRequest
+	44, // 55: wackypub.agent.v1.AgentService.GenerateTurnStream:input_type -> wackypub.agent.v1.GenerateTurnStreamRequest
+	49, // 56: wackypub.agent.v1.AgentService.GenerateTurn:input_type -> wackypub.agent.v1.GenerateTurnRequest
+	51, // 57: wackypub.agent.v1.AgentService.AddAndGenerateTurnStream:input_type -> wackypub.agent.v1.AddAndGenerateTurnStreamRequest
+	53, // 58: wackypub.agent.v1.AgentService.AddAndGenerateTurn:input_type -> wackypub.agent.v1.AddAndGenerateTurnRequest
+	55, // 59: wackypub.agent.v1.AgentService.AsideQuestion:input_type -> wackypub.agent.v1.AsideQuestionRequest
+	59, // 60: wackypub.agent.v1.AgentService.Trace:input_type -> wackypub.agent.v1.TraceRequest
+	61, // 61: wackypub.agent.v1.AgentService.ReadSessionEvents:input_type -> wackypub.agent.v1.ReadSessionEventsRequest
+	63, // 62: wackypub.agent.v1.AgentService.SubscribeSession:input_type -> wackypub.agent.v1.SubscribeSessionRequest
+	1,  // 63: wackypub.agent.v1.AgentService.ListAgents:output_type -> wackypub.agent.v1.ListAgentsResponse
+	3,  // 64: wackypub.agent.v1.AgentService.InspectAgent:output_type -> wackypub.agent.v1.InspectAgentResponse
+	5,  // 65: wackypub.agent.v1.AgentService.ReadSession:output_type -> wackypub.agent.v1.ReadSessionResponse
+	9,  // 66: wackypub.agent.v1.AgentService.ReadMemory:output_type -> wackypub.agent.v1.ReadMemoryResponse
+	11, // 67: wackypub.agent.v1.AgentService.RenderSystemPrompt:output_type -> wackypub.agent.v1.RenderSystemPromptResponse
+	13, // 68: wackypub.agent.v1.AgentService.InspectSessionContext:output_type -> wackypub.agent.v1.InspectSessionContextResponse
+	15, // 69: wackypub.agent.v1.AgentService.InspectAgentLocks:output_type -> wackypub.agent.v1.InspectAgentLocksResponse
+	18, // 70: wackypub.agent.v1.AgentService.AddUserTurn:output_type -> wackypub.agent.v1.AddUserTurnResponse
+	20, // 71: wackypub.agent.v1.AgentService.AddMedia:output_type -> wackypub.agent.v1.AddMediaResponse
+	22, // 72: wackypub.agent.v1.AgentService.CancelTurn:output_type -> wackypub.agent.v1.CancelTurnResponse
+	24, // 73: wackypub.agent.v1.AgentService.StripSignatures:output_type -> wackypub.agent.v1.StripSignaturesResponse
+	26, // 74: wackypub.agent.v1.AgentService.StripThinking:output_type -> wackypub.agent.v1.StripThinkingResponse
+	29, // 75: wackypub.agent.v1.AgentService.CompactSession:output_type -> wackypub.agent.v1.CompactSessionResponse
+	31, // 76: wackypub.agent.v1.AgentService.CreateScratchpad:output_type -> wackypub.agent.v1.CreateScratchpadResponse
+	34, // 77: wackypub.agent.v1.AgentService.GetScratchpad:output_type -> wackypub.agent.v1.GetScratchpadResponse
+	36, // 78: wackypub.agent.v1.AgentService.ListScratchpads:output_type -> wackypub.agent.v1.ListScratchpadsResponse
+	38, // 79: wackypub.agent.v1.AgentService.SearchScratchpad:output_type -> wackypub.agent.v1.SearchScratchpadResponse
+	41, // 80: wackypub.agent.v1.AgentService.DiffScratchpadEntries:output_type -> wackypub.agent.v1.DiffScratchpadEntriesResponse
+	43, // 81: wackypub.agent.v1.AgentService.DeleteScratchpad:output_type -> wackypub.agent.v1.DeleteScratchpadResponse
+	48, // 82: wackypub.agent.v1.AgentService.GenerateTurnStream:output_type -> wackypub.agent.v1.GenerateTurnStreamResponse
+	50, // 83: wackypub.agent.v1.AgentService.GenerateTurn:output_type -> wackypub.agent.v1.GenerateTurnResponse
+	52, // 84: wackypub.agent.v1.AgentService.AddAndGenerateTurnStream:output_type -> wackypub.agent.v1.AddAndGenerateTurnStreamResponse
+	54, // 85: wackypub.agent.v1.AgentService.AddAndGenerateTurn:output_type -> wackypub.agent.v1.AddAndGenerateTurnResponse
+	56, // 86: wackypub.agent.v1.AgentService.AsideQuestion:output_type -> wackypub.agent.v1.AsideQuestionResponse
+	60, // 87: wackypub.agent.v1.AgentService.Trace:output_type -> wackypub.agent.v1.TraceResponse
+	62, // 88: wackypub.agent.v1.AgentService.ReadSessionEvents:output_type -> wackypub.agent.v1.ReadSessionEventsResponse
+	64, // 89: wackypub.agent.v1.AgentService.SubscribeSession:output_type -> wackypub.agent.v1.SubscribeSessionResponse
+	63, // [63:90] is the sub-list for method output_type
+	36, // [36:63] is the sub-list for method input_type
 	36, // [36:36] is the sub-list for extension type_name
 	36, // [36:36] is the sub-list for extension extendee
 	0,  // [0:36] is the sub-list for field type_name
@@ -5650,24 +5775,24 @@ func file_agent_proto_init() {
 	if File_agent_proto != nil {
 		return
 	}
-	file_agent_proto_msgTypes[31].OneofWrappers = []any{}
-	file_agent_proto_msgTypes[35].OneofWrappers = []any{}
-	file_agent_proto_msgTypes[57].OneofWrappers = []any{
+	file_agent_proto_msgTypes[33].OneofWrappers = []any{}
+	file_agent_proto_msgTypes[37].OneofWrappers = []any{}
+	file_agent_proto_msgTypes[59].OneofWrappers = []any{
 		(*TraceRequest_CommitSpec)(nil),
 		(*TraceRequest_TraceId)(nil),
 	}
-	file_agent_proto_msgTypes[59].OneofWrappers = []any{
+	file_agent_proto_msgTypes[61].OneofWrappers = []any{
 		(*ReadSessionEventsRequest_SinceSeq)(nil),
 		(*ReadSessionEventsRequest_LastN)(nil),
 		(*ReadSessionEventsRequest_HeadOnly)(nil),
 		(*ReadSessionEventsRequest_FromSeq)(nil),
 	}
-	file_agent_proto_msgTypes[61].OneofWrappers = []any{
+	file_agent_proto_msgTypes[63].OneofWrappers = []any{
 		(*SubscribeSessionRequest_SinceSeq)(nil),
 		(*SubscribeSessionRequest_LastN)(nil),
 		(*SubscribeSessionRequest_LiveOnly)(nil),
 	}
-	file_agent_proto_msgTypes[64].OneofWrappers = []any{
+	file_agent_proto_msgTypes[66].OneofWrappers = []any{
 		(*SessionEvent_Turn)(nil),
 		(*SessionEvent_ToolCall)(nil),
 		(*SessionEvent_ToolCallUpdate)(nil),
@@ -5682,7 +5807,7 @@ func file_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agent_proto_rawDesc), len(file_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   66,
+			NumMessages:   68,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

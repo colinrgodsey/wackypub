@@ -92,6 +92,10 @@ func (l *localAgentClient) StripSignatures(ctx context.Context, in *agentv1.Stri
 	return l.sdk.StripSignatures(ctx, in)
 }
 
+func (l *localAgentClient) StripThinking(ctx context.Context, in *agentv1.StripThinkingRequest, _ ...grpc.CallOption) (*agentv1.StripThinkingResponse, error) {
+	return l.sdk.StripThinking(ctx, in)
+}
+
 func (l *localAgentClient) CompactSession(ctx context.Context, in *agentv1.CompactSessionRequest, _ ...grpc.CallOption) (*agentv1.CompactSessionResponse, error) {
 	return l.sdk.CompactSession(ctx, in)
 }

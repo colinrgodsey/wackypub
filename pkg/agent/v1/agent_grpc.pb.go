@@ -30,6 +30,7 @@ const (
 	AgentService_AddMedia_FullMethodName                 = "/wackypub.agent.v1.AgentService/AddMedia"
 	AgentService_CancelTurn_FullMethodName               = "/wackypub.agent.v1.AgentService/CancelTurn"
 	AgentService_StripSignatures_FullMethodName          = "/wackypub.agent.v1.AgentService/StripSignatures"
+	AgentService_StripThinking_FullMethodName            = "/wackypub.agent.v1.AgentService/StripThinking"
 	AgentService_CompactSession_FullMethodName           = "/wackypub.agent.v1.AgentService/CompactSession"
 	AgentService_CreateScratchpad_FullMethodName         = "/wackypub.agent.v1.AgentService/CreateScratchpad"
 	AgentService_GetScratchpad_FullMethodName            = "/wackypub.agent.v1.AgentService/GetScratchpad"
@@ -139,6 +140,15 @@ type AgentServiceClient interface {
 	// in place. Readable plain-text reasoning is preserved. Useful when switching an agent between LLM
 	// providers where replaying previous provider signatures causes rejection. Acquires the session lock.
 	StripSignatures(ctx context.Context, in *StripSignaturesRequest, opts ...grpc.CallOption) (*StripSignaturesResponse, error)
+	// StripThinking removes every Thought-marked part from all turns in session.jsonl, together with
+	// thought signatures and OpenRouter reasoning_details (a signature without its thinking is useless or
+	// rejected). It also strips any signature left on a surviving part. Everything else - user and
+	// assistant text, tool calls, tool results, media - is preserved, and a tool call always keeps its
+	// result. A turn that held only thinking is kept as an empty model turn so replay never sees two
+	// consecutive user turns. Unlike StripSignatures this deletes readable reasoning text; the operator
+	// explicitly accepts the provider-replay risk documented in D5. The original file is backed up to
+	// <agent_dir>/session.jsonl.bak-<unix-timestamp> before the rewrite. Acquires the session lock.
+	StripThinking(ctx context.Context, in *StripThinkingRequest, opts ...grpc.CallOption) (*StripThinkingResponse, error)
 	// CompactSession evaluates and triggers session compaction on an agent's history (D44, D83, D84).
 	// Summarizes the oldest turns (default 50%, or compact_pct in COMPACT.md) into MEMORY.md and removes
 	// them from session.jsonl. Callers can force compaction (bypassing token headroom thresholds), provide
@@ -322,6 +332,16 @@ func (c *agentServiceClient) StripSignatures(ctx context.Context, in *StripSigna
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(StripSignaturesResponse)
 	err := c.cc.Invoke(ctx, AgentService_StripSignatures_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentServiceClient) StripThinking(ctx context.Context, in *StripThinkingRequest, opts ...grpc.CallOption) (*StripThinkingResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StripThinkingResponse)
+	err := c.cc.Invoke(ctx, AgentService_StripThinking_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -597,6 +617,15 @@ type AgentServiceServer interface {
 	// in place. Readable plain-text reasoning is preserved. Useful when switching an agent between LLM
 	// providers where replaying previous provider signatures causes rejection. Acquires the session lock.
 	StripSignatures(context.Context, *StripSignaturesRequest) (*StripSignaturesResponse, error)
+	// StripThinking removes every Thought-marked part from all turns in session.jsonl, together with
+	// thought signatures and OpenRouter reasoning_details (a signature without its thinking is useless or
+	// rejected). It also strips any signature left on a surviving part. Everything else - user and
+	// assistant text, tool calls, tool results, media - is preserved, and a tool call always keeps its
+	// result. A turn that held only thinking is kept as an empty model turn so replay never sees two
+	// consecutive user turns. Unlike StripSignatures this deletes readable reasoning text; the operator
+	// explicitly accepts the provider-replay risk documented in D5. The original file is backed up to
+	// <agent_dir>/session.jsonl.bak-<unix-timestamp> before the rewrite. Acquires the session lock.
+	StripThinking(context.Context, *StripThinkingRequest) (*StripThinkingResponse, error)
 	// CompactSession evaluates and triggers session compaction on an agent's history (D44, D83, D84).
 	// Summarizes the oldest turns (default 50%, or compact_pct in COMPACT.md) into MEMORY.md and removes
 	// them from session.jsonl. Callers can force compaction (bypassing token headroom thresholds), provide
@@ -707,6 +736,9 @@ func (UnimplementedAgentServiceServer) CancelTurn(context.Context, *CancelTurnRe
 }
 func (UnimplementedAgentServiceServer) StripSignatures(context.Context, *StripSignaturesRequest) (*StripSignaturesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method StripSignatures not implemented")
+}
+func (UnimplementedAgentServiceServer) StripThinking(context.Context, *StripThinkingRequest) (*StripThinkingResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method StripThinking not implemented")
 }
 func (UnimplementedAgentServiceServer) CompactSession(context.Context, *CompactSessionRequest) (*CompactSessionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CompactSession not implemented")
@@ -967,6 +999,24 @@ func _AgentService_StripSignatures_Handler(srv interface{}, ctx context.Context,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(AgentServiceServer).StripSignatures(ctx, req.(*StripSignaturesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AgentService_StripThinking_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StripThinkingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServiceServer).StripThinking(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AgentService_StripThinking_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServiceServer).StripThinking(ctx, req.(*StripThinkingRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1270,6 +1320,10 @@ var AgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "StripSignatures",
 			Handler:    _AgentService_StripSignatures_Handler,
+		},
+		{
+			MethodName: "StripThinking",
+			Handler:    _AgentService_StripThinking_Handler,
 		},
 		{
 			MethodName: "CompactSession",

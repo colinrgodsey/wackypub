@@ -105,6 +105,16 @@ service AgentService {
   // providers where replaying previous provider signatures causes rejection. Acquires the session lock.
   rpc StripSignatures(StripSignaturesRequest) returns (StripSignaturesResponse);
 
+  // StripThinking removes every Thought-marked part from all turns in session.jsonl, together with
+  // thought signatures and OpenRouter reasoning_details (a signature without its thinking is useless or
+  // rejected). It also strips any signature left on a surviving part. Everything else - user and
+  // assistant text, tool calls, tool results, media - is preserved, and a tool call always keeps its
+  // result. A turn that held only thinking is kept as an empty model turn so replay never sees two
+  // consecutive user turns. Unlike StripSignatures this deletes readable reasoning text; the operator
+  // explicitly accepts the provider-replay risk documented in D5. The original file is backed up to
+  // <agent_dir>/session.jsonl.bak-<unix-timestamp> before the rewrite. Acquires the session lock.
+  rpc StripThinking(StripThinkingRequest) returns (StripThinkingResponse);
+
   // CompactSession evaluates and triggers session compaction on an agent's history (D44, D83, D84).
   // Summarizes the oldest turns (default 50%, or compact_pct in COMPACT.md) into MEMORY.md and removes
   // them from session.jsonl. Callers can force compaction (bypassing token headroom thresholds), provide
@@ -571,6 +581,27 @@ message StripSignaturesRequest {
 message StripSignaturesResponse {
   // modified_turns is the count of conversation turns that were modified and rewritten.
   int32 modified_turns = 1;
+}
+
+// StripThinkingRequest specifies the target agent whose session thinking should be removed.
+message StripThinkingRequest {
+  // agent_id identifies the agent whose session thinking should be removed. Required.
+  string agent_id = 1;
+
+  // workspace_dir is the filesystem path to the workspace root containing the agent.
+  // When empty, the SDK's configured default workspace directory is used.
+  string workspace_dir = 2;
+}
+
+// StripThinkingResponse reports the outcome of the strip-thinking rewrite.
+message StripThinkingResponse {
+  // modified_turns is the count of conversation turns that were modified and rewritten.
+  int32 modified_turns = 1;
+
+  // backup_path is the filesystem path of the pre-rewrite copy of session.jsonl, so the removal
+  // can be reverted. Empty when no rewrite was needed (nothing to remove). On a remote route it
+  // is a path on the provider host.
+  string backup_path = 2;
 }
 
 // CompactSessionRequest specifies parameters for triggering session compaction.

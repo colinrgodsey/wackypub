@@ -650,6 +650,15 @@ wackypub agent <agent_id> strip-signatures
 - Readable plain-text `Thought` reasoning is left untouched.
 - Run this before switching an agent's `runtime.json` to a different provider — a signature issued by the old provider is rejected outright if replayed to the new one (confirmed live: Anthropic 400s with `Invalid \`signature\` in \`thinking\` block` on a Gemini `ThoughtSignature`).
 
+### Strip Thinking (`strip-thinking`)
+```bash
+wackypub agent <agent_id> strip-thinking
+```
+- Permanently removes every `Thought`-marked part from every turn in `<ws_dir>/<agent_id>/session.jsonl` — together with thought signatures and OpenRouter `reasoning_details` (a signature without its thinking is useless or rejected) — rewriting the file in place under the session lock.
+- Unlike `strip-signatures` (opaque blobs only, readable thinking kept), this removes readable thinking text. Use it when a session's thinking should stop being replayed, e.g. a thinking loop the saved session keeps reinforcing. A full compaction does not necessarily clear a loop: recent turns are kept verbatim, and the compaction summary can re-describe looped thinking.
+- Warning (D5): providers that require prior reasoning replayed (DeepSeek V4 thinking, Kimi K2) may reject later turns in this session.
+- The original `session.jsonl` is backed up to `session.jsonl.bak-<unix-timestamp>` before the rewrite; the path is printed. The removal is otherwise irreversible.
+
 ### Read Session (`read-session`)
 ```bash
 wackypub agent <agent_id> read-session
