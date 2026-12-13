@@ -89,10 +89,40 @@ func checkAgentID(agentID string) error {
 	if agentID == "" {
 		return nil
 	}
-	if strings.Contains(agentID, "..") || filepath.IsAbs(agentID) {
+	if agentID == "." || agentID == ".." || strings.ContainsAny(agentID, "/\\") {
 		return status.Errorf(codes.InvalidArgument, "agent_id %q is not a bare agent name", agentID)
 	}
 	return nil
+}
+
+// checkAgentIDIn also asserts the agent dir stays inside the served workspace.
+func (s *RoutingServer) checkAgentIDIn(agentID string) error {
+	if err := checkAgentID(agentID); err != nil {
+		return err
+	}
+	if !s.Boundary || agentID == "" {
+		return nil
+	}
+	root := resolvedPath(s.sdk.WorkspaceDir)
+	p := filepath.Join(root, agentID)
+	for {
+		r := resolvedPath(p)
+		if r == root || strings.HasPrefix(r, root+string(filepath.Separator)) {
+			return nil
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return status.Errorf(codes.InvalidArgument, "agent_id %q escapes the served workspace", agentID)
+		}
+		p = parent
+	}
+}
+
+// insideServed reports whether p resolves under the served workspace root.
+func insideServed(s *RoutingServer, p string) bool {
+	root := resolvedPath(s.sdk.WorkspaceDir)
+	r := resolvedPath(p)
+	return r == root || strings.HasPrefix(r, root+string(filepath.Separator))
 }
 
 // genericServerStream adapts grpc.ServerStream to grpc.ServerStreamingServer[T].
@@ -163,6 +193,13 @@ func (s *RoutingServer) StreamHandler(srv any, stream grpc.ServerStream) (err er
 			agentID = res[0].String()
 		}
 	}
+	var runtimePath string
+	if m := val.MethodByName("GetRuntimePath"); m.IsValid() {
+		res := m.Call(nil)
+		if len(res) > 0 {
+			runtimePath = res[0].String()
+		}
+	}
 	if m := val.MethodByName("GetWorkspaceDir"); m.IsValid() {
 		res := m.Call(nil)
 		if len(res) > 0 {
@@ -173,8 +210,11 @@ func (s *RoutingServer) StreamHandler(srv any, stream grpc.ServerStream) (err er
 	if err := s.checkBoundary(wsDir); err != nil {
 		return err
 	}
-	if err := checkAgentID(agentID); err != nil {
+	if err := s.checkAgentIDIn(agentID); err != nil {
 		return err
+	}
+	if s.Boundary && runtimePath != "" && !insideServed(s, runtimePath) {
+		return status.Errorf(codes.InvalidArgument, "runtime_path %q is outside the served workspace", runtimePath)
 	}
 	targetSDK := s.sdkFor(wsDir)
 
