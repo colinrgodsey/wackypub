@@ -42,7 +42,7 @@ func (s *RoutingServer) UnknownServiceHandler() grpc.ServerOption {
 }
 
 func (s *RoutingServer) sdkFor(wsDir string) *AgentSDK {
-	if wsDir == "" || wsDir == s.sdk.WorkspaceDir {
+	if wsDir == "" || s.Boundary || resolvedPath(wsDir) == resolvedPath(s.sdk.WorkspaceDir) {
 		return s.sdk
 	}
 	target := NewSDK(wsDir)

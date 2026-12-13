@@ -201,3 +201,15 @@ func TestBoundaryAcceptsOwnAndEmptyWithNilError(t *testing.T) {
 		}
 	}
 }
+
+func TestSdkForReusesSdkOnTrailingSlash(t *testing.T) {
+	ws := t.TempDir()
+	s := &RoutingServer{sdk: &AgentSDK{WorkspaceDir: ws}, Boundary: true}
+	if s.sdkFor(ws+string(filepath.Separator)) != s.sdk {
+		t.Fatal("trailing-slash served path must reuse s.sdk")
+	}
+	s.Boundary = false
+	if s.sdkFor(ws) != s.sdk {
+		t.Fatal("exact served path must reuse s.sdk")
+	}
+}
