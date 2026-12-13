@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestResolvedPathIgnoresTrailingSlashAndSymlinks(t *testing.T) {
@@ -112,5 +113,58 @@ func TestSpawnedChildSeesIncrementedHops(t *testing.T) {
 	}
 	if strings.TrimSpace(string(b)) != "3" {
 		t.Fatalf("child saw hop %q, want 3", string(b))
+	}
+}
+
+func TestSpawnedChildPollsForIncrementedHops(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "hops.txt")
+	script := filepath.Join(t.TempDir(), "probe.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho $WACKYPUB_BRIDGE_HOPS > "+out+"\nsleep 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WACKYPUB_BRIDGE_HOPS", "2")
+	_, _, _ = dialBridgeConn(nil, t.TempDir(), "bob", RemoteRoute{Command: script})
+	var b []byte
+	var err error
+	for i := 0; i < 40; i++ {
+		b, err = os.ReadFile(out)
+		if err == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("child never wrote its hop count: %v", err)
+	}
+	if strings.TrimSpace(string(b)) != "3" {
+		t.Fatalf("child saw hop %q, want 3", string(b))
+	}
+}
+
+func TestNestedSpawnHaltsAtMaxHops(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "hops.log")
+	script := filepath.Join(dir, "chain.sh")
+	body := "#!/bin/sh\necho $WACKYPUB_BRIDGE_HOPS >> " + log + "\nif [ $WACKYPUB_BRIDGE_HOPS -lt 8 ]; then\nWACKYPUB_BRIDGE_HOPS=$((WACKYPUB_BRIDGE_HOPS+1)) exec \"$0\"\nfi\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _ = dialBridgeConn(nil, dir, "bob", RemoteRoute{Command: script})
+	deadline := time.Now().Add(3 * time.Second)
+	var lines []string
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(log); err == nil {
+			lines = strings.Split(strings.TrimSpace(string(b)), "\n")
+			if len(lines) >= MaxBridgeHops {
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(lines) != MaxBridgeHops {
+		t.Fatalf("chain ran %d hops, want exactly %d: %v", len(lines), MaxBridgeHops, lines)
+	}
+	if lines[0] != "1" || lines[MaxBridgeHops-1] != "8" {
+		t.Fatalf("chain ran %v, want 1..8", lines)
 	}
 }

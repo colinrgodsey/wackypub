@@ -60,10 +60,17 @@ func resolvedPath(p string) string {
 	if err != nil {
 		return p
 	}
-	if ev, err := filepath.EvalSymlinks(abs); err == nil {
-		return ev
+	cur := abs
+	for {
+		if ev, err := filepath.EvalSymlinks(cur); err == nil {
+			return ev
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs
+		}
+		cur = parent
 	}
-	return abs
 }
 
 // checkBoundary refuses a WorkspaceDir outside the served workspace.

@@ -17,6 +17,19 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 )
 
+func validToken(s string) bool {
+	if s == "" || s == "." || s == ".." {
+		return false
+	}
+	for _, r := range s {
+		ok := (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 const (
 	ScratchpadDirName         = "scratchpad"
 	MaxScratchpadEntries      = 300
@@ -219,6 +232,9 @@ func EvictOldestScratchpad(spDir string, maxCap int) {
 // createScratchpadRaw stores text verbatim in <agentDir>/scratchpad/<id>-<lines>-<createdBy>.txt
 // without macro expansion per D80. Used internally for machine-captured output (stdout, stderr).
 func createScratchpadRaw(agentDir string, text string, createdBy string) (*ScratchpadEntry, error) {
+	if !validToken(createdBy) {
+		return nil, fmt.Errorf("invalid created_by token %q", createdBy)
+	}
 	if createdBy == "" {
 		createdBy = "run_command"
 	}
@@ -307,6 +323,9 @@ func CreateScratchpad(agentDir string, text string, createdBy string) (*Scratchp
 
 // CreateBinaryScratchpad creates a new binary scratchpad entry in <agentDir>/scratchpad/<id>-0-<createdBy>.dat per D48.
 func CreateBinaryScratchpad(agentDir string, data []byte, createdBy string, mimeType string) (*ScratchpadEntry, error) {
+	if !validToken(createdBy) {
+		return nil, fmt.Errorf("invalid created_by token %q", createdBy)
+	}
 	if createdBy == "" {
 		createdBy = "run_command"
 	}

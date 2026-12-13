@@ -115,12 +115,12 @@ func dialBridgeConn(ctx context.Context, wsDir, agentID string, route RemoteRout
 	hops := 0
 	if v := os.Getenv("WACKYPUB_BRIDGE_HOPS"); v != "" {
 		n, err := strconv.Atoi(v)
-		if err == nil {
+		if err == nil && n > 0 {
 			hops = n
 		}
 	}
 	if hops >= MaxBridgeHops {
-		return nil, nil, fmt.Errorf("bridge hop limit %d reached for %q: the manifest routes this agent back to its own server", MaxBridgeHops, agentID)
+		return nil, nil, status.Errorf(codes.FailedPrecondition, "bridge hop limit %d reached for %q: the manifest routes this agent back to its own server", MaxBridgeHops, agentID)
 	}
 	cmd := exec.CommandContext(ctx, binPath, route.Args...)
 	cmd.Env = bridgeEnv(hops + 1)
