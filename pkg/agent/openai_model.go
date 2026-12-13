@@ -141,8 +141,9 @@ func NewOpenAIModel(runtimeCfg *RuntimeConfig) model.LLM {
 // endpoint-pinning issue). Callers should apply this before persisting a
 // turn when RuntimeConfig.SupportsReasoningDetails is false.
 //
-// A thought Part that carries nothing but a signature (no readable text) is
-// dropped entirely once stripped, since nothing would remain to preserve.
+// A thought Part that carries nothing but a signature (no readable text, no
+// tool call, no tool result, no media) is dropped entirely once stripped,
+// since nothing would remain to preserve.
 func StripSignatures(c *genai.Content) *genai.Content {
 	if c == nil || !contentHasSignatures(c) {
 		return c
@@ -171,7 +172,8 @@ func StripSignatures(c *genai.Content) *genai.Content {
 			clone.PartMetadata[k] = v
 		}
 
-		if clone.Text == "" && clone.PartMetadata == nil {
+		if clone.Text == "" && clone.PartMetadata == nil &&
+			clone.FunctionCall == nil && clone.FunctionResponse == nil && clone.InlineData == nil {
 			continue // nothing left worth keeping
 		}
 		parts = append(parts, &clone)
