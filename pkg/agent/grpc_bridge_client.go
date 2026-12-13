@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"google.golang.org/grpc/metadata"
 	"io"
 	"net"
 	"os"
@@ -118,13 +117,6 @@ func dialBridgeConn(ctx context.Context, wsDir, agentID string, route RemoteRout
 		n, err := strconv.Atoi(v)
 		if err == nil && n > 0 {
 			hops = n
-		}
-	}
-	if md, ok := metadata.FromIncomingContext(ctx); ok {
-		if v := md.Get("wackypub-bridge-hops"); len(v) > 0 {
-			if n, err := strconv.Atoi(v[0]); err == nil && n > hops {
-				hops = n
-			}
 		}
 	}
 	if hops >= MaxBridgeHops {
