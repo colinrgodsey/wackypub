@@ -272,10 +272,8 @@ func serveStdioBridge(conn *grpc.ClientConn) error {
 			}
 			return stream.SendMsg(out)
 		}
-		name := strings.TrimPrefix(fullMethod, "/")
-		_, meth, _ := strings.Cut(name, "/")
 		sd := descFor(fullMethod)
-		st, err := conn.NewStream(ctx, &sd.Streams[0], meth)
+		st, err := conn.NewStream(ctx, &sd.Streams[0], fullMethod)
 		if err != nil {
 			return err
 		}
