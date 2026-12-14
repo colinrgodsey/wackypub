@@ -207,6 +207,10 @@ var (
 	// certificate (PEM) to this path so a client can pin it. The fingerprint is always
 	// logged at startup regardless.
 	tlsCertOut string
+	// tlsClientCA, when non-empty, requires clients to present a certificate
+	// signed by this CA (PEM file). Certificate check is independent of the
+	// bearer token: both are enforced when both are configured.
+	tlsClientCA string
 )
 
 func init() {
@@ -215,6 +219,7 @@ func init() {
 	tcpServeCmd.Flags().StringVar(&tlsKeyPath, "tls-key", "", "path to the TLS private key (PEM); requires --tls-cert")
 	tcpServeCmd.Flags().BoolVar(&tlsSelfSigned, "tls-self-signed", false, "generate an ECDSA P-256 self-signed certificate at startup bound to the listen addresses")
 	tcpServeCmd.Flags().StringVar(&tlsCertOut, "tls-cert-out", "", "with --tls-self-signed, write the generated certificate (PEM) here for client pinning")
+	tcpServeCmd.Flags().StringVar(&tlsClientCA, "tls-client-ca", "", "require a client certificate signed by this CA (PEM); requires TLS (--tls-cert/--tls-key or --tls-self-signed)")
 }
 
 // tlsConfigForFlags builds the grpc TLS credentials for the server, or nil for
@@ -232,6 +237,9 @@ func tlsConfigForFlags() (*tls.Config, error) {
 		return nil, fmt.Errorf("--tls-cert and --tls-key must be provided together")
 	}
 	if !provided && !selfSigned {
+		if tlsClientCA != "" {
+			return nil, fmt.Errorf("--tls-client-ca requires TLS: provide --tls-cert/--tls-key or --tls-self-signed")
+		}
 		return nil, nil // plaintext default unchanged
 	}
 
@@ -250,7 +258,22 @@ func tlsConfigForFlags() (*tls.Config, error) {
 		}
 	}
 
-	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}, nil
+	conf := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+
+	if tlsClientCA != "" {
+		caPEM, err := os.ReadFile(tlsClientCA)
+		if err != nil {
+			return nil, fmt.Errorf("read client CA %s: %w", tlsClientCA, err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(caPEM) {
+			return nil, fmt.Errorf("no usable certificates in client CA file %s", tlsClientCA)
+		}
+		conf.ClientCAs = pool
+		conf.ClientAuth = tls.RequireAndVerifyClientCert
+	}
+
+	return conf, nil
 }
 
 // generateSelfSignedCert creates an ECDSA P-256 self-signed certificate valid for
