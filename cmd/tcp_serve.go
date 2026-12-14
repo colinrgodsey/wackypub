@@ -178,43 +178,43 @@ apply to --listen only.`,
 		var wsServer *grpc.Server
 		var wsLis *wsListener
 		if wsListenAddr != "" {
-			if wsLis, err = listenWS(wsListenAddr, token); err != nil {
+			rpcFn := func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops string, token string) {
+				mu := &sync.Mutex{}
+				defer func() {
+					if rec := recover(); rec != nil {
+						fmt.Fprintln(os.Stderr, "rpc panic: "+fmt.Sprint(rec))
+						_ = writeRPCFrame(w, mu, rpcFrameStatus, statusBytes(codes.Internal, "internal error"))
+					}
+				}()
+				if _, dok := wsRPCMethodDesc(meth); !dok {
+					writeRPCFrame(w, mu, rpcFrameStatus, statusBytes(codes.NotFound, "no such method"))
+					return
+				}
+				md := metadata.MD{}
+				if hops != "" {
+					md.Set("wackypub-bridge-hops", hops)
+					if n, err := strconv.Atoi(hops); err == nil && n >= adkAgent.MaxBridgeHops {
+						writeRPCFrame(w, mu, rpcFrameStatus, statusBytes(codes.FailedPrecondition, "bridge hop limit reached"))
+						return
+					}
+				}
+				ctx := metadata.NewIncomingContext(r.Context(), md)
+				st := &rpcStream{ctx: ctx, w: w, mu: mu, body: body}
+				if !bearerMatches(r.Header.Get("Authorization"), token) {
+					writeRPCFrame(w, st.mu, rpcFrameStatus, statusBytes(codes.Unauthenticated, "unauthorized"))
+					return
+				}
+				stop := startRPCHeartbeat(w, mu)
+				defer stop()
+				err := router.Dispatch(ctx, "/"+wsRPCService+"/"+meth, st)
+				stop()
+				st.finish(err)
+			}
+			if wsLis, err = listenWS(wsListenAddr, token, rpcFn); err != nil {
 				return err
 			}
 			defer wsLis.Close()
 			wsServer = grpc.NewServer(serverOpts...)
-			if wsLis != nil {
-				wsLis.rpc = func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops string, token string) {
-					defer func() {
-						if rec := recover(); rec != nil {
-							fmt.Fprintln(os.Stderr, "rpc panic: "+fmt.Sprint(rec))
-						}
-					}()
-					mu := &sync.Mutex{}
-					if _, dok := wsRPCMethodDesc(meth); !dok {
-						writeRPCFrame(w, mu, rpcFrameStatus, statusBytes(codes.NotFound, "no such method"))
-						return
-					}
-					md := metadata.MD{}
-					if hops != "" {
-						md.Set("wackypub-bridge-hops", hops)
-						if n, err := strconv.Atoi(hops); err == nil && n >= adkAgent.MaxBridgeHops {
-							writeRPCFrame(w, mu, rpcFrameStatus, statusBytes(codes.FailedPrecondition, "bridge hop limit reached"))
-							return
-						}
-					}
-					ctx := metadata.NewIncomingContext(r.Context(), md)
-					st := &rpcStream{ctx: ctx, w: w, mu: mu, body: body}
-					if !bearerMatches(r.Header.Get("Authorization"), token) {
-						writeRPCFrame(w, st.mu, rpcFrameStatus, statusBytes(codes.Unauthenticated, "unauthorized"))
-						return
-					}
-					stop := startRPCHeartbeat(w, mu)
-					err := router.Dispatch(ctx, "/"+wsRPCService+"/"+meth, st)
-					stop()
-					st.finish(err)
-				}
-			}
 		}
 		if tlsConf != nil {
 			serverOpts = append(serverOpts, grpc.Creds(credentials.NewTLS(tlsConf)))
@@ -255,9 +255,12 @@ apply to --listen only.`,
 			// the goodbye to the clients of the other.
 			var drain sync.WaitGroup
 			if wsServer != nil {
-				_ = wsLis.Close()
+				sctx, scancel := context.WithTimeout(context.Background(), 30*time.Second)
+				drain.Add(1)
+				go func() { defer drain.Done(); _ = wsLis.Shutdown(sctx) }()
 				drain.Add(1)
 				go func() { defer drain.Done(); wsServer.GracefulStop() }()
+				defer scancel()
 			}
 			grpcServer.GracefulStop()
 			drain.Wait()

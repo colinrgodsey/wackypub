@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -279,7 +280,7 @@ func TestHTTPSRPCRealPromptThroughProxies(t *testing.T) {
 
 func TestHTTPSRPCBadTokenUnauthenticated(t *testing.T) {
 	addr := freeAddr(t)
-	l, err := listenWS(addr, "tok")
+	l, err := listenWS(addr, "tok", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +297,7 @@ func TestHTTPSRPCBadTokenUnauthenticated(t *testing.T) {
 
 func TestHTTPSRPCStreamingOrder(t *testing.T) {
 	addr := freeAddr(t)
-	l, err := listenWS(addr, "tok")
+	l, err := listenWS(addr, "tok", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +350,7 @@ func TestHTTPSRPCStreamingOrder(t *testing.T) {
 
 func TestHTTPSRPCutMidReply(t *testing.T) {
 	addr := freeAddr(t)
-	l, err := listenWS(addr, "tok")
+	l, err := listenWS(addr, "tok", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +379,7 @@ func TestHTTPSRPCutMidReply(t *testing.T) {
 
 func TestHTTPSRPCClientCancel(t *testing.T) {
 	addr := freeAddr(t)
-	l, err := listenWS(addr, "tok")
+	l, err := listenWS(addr, "tok", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +408,7 @@ func TestHTTPSRPCIdleLimit(t *testing.T) {
 	rpcIdleLimit = 300 * time.Millisecond
 	t.Cleanup(func() { rpcIdleLimit = old })
 	addr := freeAddr(t)
-	l, err := listenWS(addr, "tok")
+	l, err := listenWS(addr, "tok", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +429,7 @@ func TestHTTPSRPCIdleLimit(t *testing.T) {
 
 func TestHTTPSRPCCancelAfterHeartbeat(t *testing.T) {
 	addr := freeAddr(t)
-	l, err := listenWS(addr, "tok")
+	l, err := listenWS(addr, "tok", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -457,5 +458,75 @@ func TestHTTPSRPCCancelAfterHeartbeat(t *testing.T) {
 	case <-cancelled:
 	case <-time.After(2 * time.Second):
 		t.Fatal("server never saw the cancel")
+	}
+}
+
+func TestHTTPSRPCSigtermLetsRunningRequestFinish(t *testing.T) {
+	hit := make(chan struct{}, 1)
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit <- struct{}{}
+		time.Sleep(2 * time.Second)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"slow-reply"},"finish_reason":"stop"}]}`))
+	}))
+	t.Cleanup(stub.Close)
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "WACKYPUB_ROOT"), []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	addr := freeAddr(t)
+	cmd := exec.Command(getWackypubBin(t), "tcp-serve", "--listen", "127.0.0.1:0", "--ws-listen", addr)
+	cmd.Dir = ws
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() })
+	time.Sleep(1500 * time.Millisecond)
+	if err := os.WriteFile(filepath.Join(ws, "runtime.json"), []byte(`{"provider":"openai","model":"stub","endpoint":"`+stub.URL+`/v1"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(ws, "slow"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "slow", "AGENTS.md"), []byte("# slow"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "slow", "runtime.json"), []byte(`{"provider":"openai","model":"stub","endpoint":"`+stub.URL+`/v1"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cli := rpcBridge(t, "http://"+addr+"/v1/rpc")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		resp, err := cli.AddAndGenerateTurn(ctx, &agentv1.AddAndGenerateTurnRequest{AgentId: "slow", UserMessage: "hi"})
+		if err == nil && !strings.Contains(resp.GetText(), "slow-reply") {
+			err = fmt.Errorf("reply %q", resp.GetText())
+		}
+		done <- err
+	}()
+	select {
+	case <-hit:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stub never saw the request")
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("in-flight RPC did not finish: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the in-flight RPC never finished after SIGTERM")
+	}
+	waited := make(chan error, 1)
+	go func() { _, err := cmd.Process.Wait(); waited <- err }()
+	select {
+	case <-waited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the process did not exit after draining")
 	}
 }

@@ -176,7 +176,7 @@ type wsListener struct {
 }
 
 // listenWS starts the HTTP side of the WebSocket listener. token must not be empty.
-func listenWS(addr, token string) (*wsListener, error) {
+func listenWS(addr, token string, rpc func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops string, token string)) (*wsListener, error) {
 	if token == "" {
 		return nil, fmt.Errorf("--ws-listen requires %s, also on loopback: it is meant to be published by a reverse proxy", serveTokenEnv)
 	}
@@ -193,6 +193,7 @@ func listenWS(addr, token string) (*wsListener, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc(wsBridgePath, func(w http.ResponseWriter, r *http.Request) { l.upgrade(w, r, token) })
 	mux.HandleFunc(wsRPCPath, func(w http.ResponseWriter, r *http.Request) { l.rpcHandler(w, r, token) })
+	l.rpc = rpc
 	l.http = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	go func() {
 		if err := l.http.Serve(tcp); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -246,6 +247,12 @@ func (l *wsListener) Accept() (net.Conn, error) {
 	case <-l.done:
 		return nil, net.ErrClosed
 	}
+}
+
+// Shutdown stops accepting and lets in-flight HTTP handlers finish.
+func (l *wsListener) Shutdown(ctx context.Context) error {
+	l.once.Do(func() { close(l.done) })
+	return l.http.Shutdown(ctx)
 }
 
 // Close stops accepting. Connections already handed to gRPC are gRPC's to finish.
