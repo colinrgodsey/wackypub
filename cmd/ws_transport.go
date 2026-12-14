@@ -256,6 +256,8 @@ func (l *wsListener) Shutdown(ctx context.Context) error {
 }
 
 // Close stops accepting. Connections already handed to gRPC are gRPC's to finish.
+// After Shutdown it leaves the HTTP server to Shutdown, which waits for running requests:
+// grpc.Server.Serve closes this listener when Accept fails, mid-drain.
 func (l *wsListener) Close() error {
 	l.once.Do(func() {
 		close(l.done)

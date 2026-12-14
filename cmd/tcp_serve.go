@@ -133,8 +133,8 @@ the transport local and can stay plaintext. Default is plaintext with no TLS
 flags.
 
 WebSocket: --ws-listen adds a second listener that carries the same protocol in
-		# and an HTTPS RPC face at /v1/rpc/. A proxy that decrypts TLS can read the token.
-a WebSocket at /v1/bridge, for clients and reverse proxies that only pass HTTPS.
+a WebSocket at /v1/bridge, and one RPC per HTTPS request at /v1/rpc/, for clients
+and reverse proxies that only pass HTTPS. A proxy that decrypts TLS can read the token.
 It does no TLS itself: put a reverse proxy with TLS in front, and keep the port
 off the internet. It always requires WACKYPUB_SERVE_TOKEN, checked before the
 upgrade and again on every RPC. The TLS flags, --tls-client-ca included,
@@ -251,17 +251,16 @@ apply to --listen only.`,
 			// the goodbye to the clients of the other.
 			var drain sync.WaitGroup
 			if wsServer != nil {
-				sctx, scancel := context.WithTimeout(context.Background(), 30*time.Second)
 				// Shutdown first: GracefulStop closes wsLis, and Close would cut the HTTPS
 				// requests that Shutdown is waiting for. Upgraded WebSockets are not HTTP
 				// handlers any more, so Shutdown does not wait for them; GracefulStop does.
+				// Like GracefulStop, Shutdown waits for running turns however long they take.
 				drain.Add(1)
 				go func() {
 					defer drain.Done()
-					_ = wsLis.Shutdown(sctx)
+					_ = wsLis.Shutdown(context.Background())
 					wsServer.GracefulStop()
 				}()
-				defer scancel()
 			}
 			grpcServer.GracefulStop()
 			drain.Wait()
@@ -513,10 +512,11 @@ func wsRPCMethodDesc(meth string) (protoreflect.MethodDescriptor, bool) {
 func startRPCHeartbeat(w http.ResponseWriter, mu *sync.Mutex) func() {
 	done := make(chan struct{})
 	stopped := make(chan struct{})
+	every := wsHeartbeatEvery
 	go func() {
 		defer close(stopped)
 		writeRPCFrame(w, mu, rpcFrameHeartbeat, nil)
-		tk := time.NewTicker(wsHeartbeatEvery)
+		tk := time.NewTicker(every)
 		defer tk.Stop()
 		for {
 			select {

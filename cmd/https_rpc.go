@@ -115,11 +115,13 @@ func (s *httpsStream) RecvMsg(m any) error {
 		s.sent = true
 		resp, err := s.conn.do(s.ctx, s.method, s.payload)
 		if err != nil {
-			return err
+			s.err = mapRPCError(err)
+			return s.err
 		}
 		if resp.StatusCode == http.StatusUnauthorized {
 			_ = resp.Body.Close()
-			return status.Error(codes.Unauthenticated, "unauthorized")
+			s.err = status.Error(codes.Unauthenticated, "unauthorized")
+			return s.err
 		}
 		if resp.StatusCode != http.StatusOK {
 			_ = resp.Body.Close()
@@ -162,6 +164,10 @@ func readRPCFrames(r io.Reader, reply any) error {
 				return status.Error(codes.Code(st.Code), st.Message)
 			}
 			return nil
+		case rpcFrameHeartbeat:
+			continue
+		default:
+			return status.Error(codes.Internal, "unexpected frame type")
 		}
 	}
 }
