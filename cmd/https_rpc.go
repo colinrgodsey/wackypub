@@ -42,6 +42,10 @@ func mapRPCError(err error) error {
 	return err
 }
 
+// rpcRequestContentType is what the HTTPS RPC client sends. Not a gRPC content type:
+// some CDNs refuse those unless gRPC is enabled, and this framing is not gRPC.
+const rpcRequestContentType = "application/octet-stream"
+
 func (c *httpsRPC) Invoke(ctx context.Context, method string, args, reply any, _ ...grpc.CallOption) error {
 	body, err := payloadOf(args)
 	if err != nil {
@@ -72,7 +76,7 @@ func (c *httpsRPC) do(ctx context.Context, method string, body []byte) (*http.Re
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/grpc")
+	req.Header.Set("Content-Type", rpcRequestContentType)
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}

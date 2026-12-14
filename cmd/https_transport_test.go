@@ -789,3 +789,27 @@ func TestHTTPSRPCWrongTokenRunsNoRPC(t *testing.T) {
 		t.Fatalf("the rpc ran %d times with a wrong token", calls)
 	}
 }
+
+// TestHTTPSRPCClientContentTypeNotGRPC pins the HTTPS RPC client's request content type:
+// some CDNs refuse gRPC content types with 403 before the request reaches the server, and
+// this framing is not gRPC, so the client must send application/octet-stream.
+func TestHTTPSRPCClientContentTypeNotGRPC(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("Content-Type")
+		var mu sync.Mutex
+		_ = writeRPCFrame(w, &mu, rpcFrameStatus, statusBytes(codes.OK, ""))
+	}))
+	t.Cleanup(srv.Close)
+	cli := &httpsRPC{base: srv.URL, token: "tok", hc: rpcHTTPClient()}
+	var reply agentv1.ListAgentsResponse
+	if err := cli.Invoke(context.Background(), "/wackypub.agent.v1.AgentService/ListAgents", &agentv1.ListAgentsRequest{}, &reply); err != nil {
+		t.Fatalf("invoke: %v", err)
+	}
+	if got != "application/octet-stream" {
+		t.Fatalf("content type = %q, want application/octet-stream", got)
+	}
+	if strings.HasPrefix(got, "application/grpc") {
+		t.Fatalf("content type %q must not be a gRPC content type", got)
+	}
+}
