@@ -11,8 +11,10 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"github.com/colinrgodsey/wackypub/pkg/wsconn"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -178,6 +180,26 @@ flags.`,
 		}
 
 		serveErr := make(chan error, 1)
+
+		if wsListenAddr != "" {
+			mux := http.NewServeMux()
+			mux.HandleFunc("/v1/bridge", func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+					return
+				}
+				conn, err := wsconn.ServerUpgrade(w, r, token)
+				if err != nil {
+					return
+				}
+				go serveWSConn(conn, router)
+			})
+			go func() {
+				if err := (&http.Server{Addr: wsListenAddr, Handler: mux}).ListenAndServe(); err != nil {
+					fmt.Fprintf(os.Stderr, "wackypub tcp-serve: ws-listen: %v", err)
+				}
+			}()
+		}
 		go func() {
 			serveErr <- grpcServer.Serve(lis)
 		}()
@@ -199,6 +221,7 @@ flags.`,
 }
 
 var (
+	wsListenAddr  string
 	listenAddr    string
 	tlsCertPath   string
 	tlsKeyPath    string
@@ -214,12 +237,13 @@ var (
 )
 
 func init() {
-	tcpServeCmd.Flags().StringVar(&listenAddr, "listen", "127.0.0.1:8423", "TCP listen address (loopback by default; non-loopback requires "+serveTokenEnv+")")
+	tcpServeCmd.Flags().StringVar(&listenAddr, "listen", "127.0.0.1:8423", "TCP listen address")
+	tcpServeCmd.Flags().StringVar(&wsListenAddr, "ws-listen", "", "also serve the bridge protocol over WebSocket at /v1/bridge")
 	tcpServeCmd.Flags().StringVar(&tlsCertPath, "tls-cert", "", "path to the TLS certificate (PEM); requires --tls-key")
 	tcpServeCmd.Flags().StringVar(&tlsKeyPath, "tls-key", "", "path to the TLS private key (PEM); requires --tls-cert")
-	tcpServeCmd.Flags().BoolVar(&tlsSelfSigned, "tls-self-signed", false, "generate an ECDSA P-256 self-signed certificate at startup bound to the listen addresses")
-	tcpServeCmd.Flags().StringVar(&tlsCertOut, "tls-cert-out", "", "with --tls-self-signed, write the generated certificate (PEM) here for client pinning")
-	tcpServeCmd.Flags().StringVar(&tlsClientCA, "tls-client-ca", "", "require a client certificate signed by this CA (PEM); requires TLS (--tls-cert/--tls-key or --tls-self-signed)")
+	tcpServeCmd.Flags().BoolVar(&tlsSelfSigned, "tls-self-signed", false, "generate an ECDSA P-256 self-signed certificate")
+	tcpServeCmd.Flags().StringVar(&tlsCertOut, "tls-cert-out", "", "with --tls-self-signed, write the generated certificate PEM here")
+	tcpServeCmd.Flags().StringVar(&tlsClientCA, "tls-client-ca", "", "require a client certificate signed by this CA")
 }
 
 // tlsConfigForFlags builds the grpc TLS credentials for the server, or nil for
@@ -343,3 +367,24 @@ func sha256Sum(b []byte) string {
 	sum := sha256.Sum256(b)
 	return fmt.Sprintf("%x", sum)
 }
+
+// serveWSConn serves one WebSocket conn as a gRPC connection.
+func serveWSConn(conn net.Conn, router *adkAgent.RoutingServer) {
+	srv := grpc.NewServer(router.UnknownServiceHandler())
+	_ = srv
+	lis := &wsListener{ch: make(chan net.Conn, 1)}
+	lis.ch <- conn
+	_ = srv.Serve(lis)
+}
+
+// wsListener hands out a single conn then blocks.
+type wsListener struct{ ch chan net.Conn }
+
+func (l *wsListener) Accept() (net.Conn, error) { return <-l.ch, nil }
+func (l *wsListener) Close() error              { return nil }
+func (l *wsListener) Addr() net.Addr            { return wsAddr{} }
+
+type wsAddr struct{}
+
+func (wsAddr) Network() string { return "ws" }
+func (wsAddr) String() string  { return "ws" }

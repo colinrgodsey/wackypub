@@ -7,10 +7,12 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"fmt"
+	"github.com/colinrgodsey/wackypub/pkg/wsconn"
 	"io"
 	"net"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/colinrgodsey/wackypub/pkg/stdio"
 	"github.com/spf13/cobra"
@@ -119,12 +121,36 @@ func runTcpBridge(cmd *cobra.Command, args []string) error {
 	if err := refusePlaintext(host, useTLS, insecureOK); err != nil {
 		return err
 	}
-	conn, err := dialBridge(remote, token, caFile, pin, certFile, keyFile, useTLS)
-	if err != nil {
-		return err
+	var conn *grpc.ClientConn
+	if strings.HasPrefix(remote, "wss://") || strings.HasPrefix(remote, "ws://") {
+		wc, err := wsconn.ClientDial(remote, token)
+		if err != nil {
+			return err
+		}
+		if p, ok := any(wc).(interface{ Ping() error }); ok {
+			go func() {
+				tk := time.NewTicker(30 * time.Second)
+				defer tk.Stop()
+				for range tk.C {
+					if p.Ping() != nil {
+						return
+					}
+				}
+			}()
+		}
+		conn, err = grpc.NewClient("passthrough:///ws", grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return wc, nil }), grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			return err
+		}
+	} else {
+		conn, err = dialBridge(remote, token, caFile, pin, certFile, keyFile, useTLS)
+		if err != nil {
+			return err
+		}
 	}
 	defer conn.Close()
 	return serveStdioBridge(conn)
+
 }
 
 func dialBridge(remote, token, caFile, pin, certFile, keyFile string, useTLS bool) (*grpc.ClientConn, error) {
