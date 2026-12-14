@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -82,7 +83,7 @@ func checkToken(ctx context.Context, token string) error {
 	}
 	vals := md.Get("authorization")
 	for _, v := range vals {
-		if v == "Bearer "+token {
+		if bearerMatches(v, token) {
 			return nil
 		}
 	}
@@ -123,7 +124,14 @@ the caller - a TLS listener still requires the token exactly like a plaintext
 one. A gRPC client dialing a self-signed endpoint must present the generated
 cert (or InsecureSkipVerify, not recommended); the ssh-tunnel pattern keeps
 the transport local and can stay plaintext. Default is plaintext with no TLS
-flags.`,
+flags.
+
+WebSocket: --ws-listen adds a second listener that carries the same protocol in
+a WebSocket at /v1/bridge, for clients and reverse proxies that only pass HTTPS.
+It does no TLS itself: put a reverse proxy with TLS in front, and keep the port
+off the internet. It always requires WACKYPUB_SERVE_TOKEN, checked before the
+upgrade and again on every RPC. The TLS flags, --tls-client-ca included,
+apply to --listen only.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		wsDir, err := GetWorkspaceDir()
@@ -152,16 +160,27 @@ flags.`,
 			grpc.MaxRecvMsgSize(maxGRPCMsgSize),
 			grpc.MaxSendMsgSize(maxGRPCMsgSize),
 		)
-		if tlsConf != nil {
-			serverOpts = append(serverOpts, grpc.Creds(credentials.NewTLS(tlsConf)))
-		}
 		router := adkAgent.NewRoutingServer(sdk)
 		router.Boundary = true
-		grpcServer := grpc.NewServer(append(serverOpts,
+		serverOpts = append(serverOpts,
 			router.UnknownServiceHandler(),
 			grpc.ChainUnaryInterceptor(tokenInterceptor(token)),
 			grpc.ChainStreamInterceptor(tokenStreamInterceptor(token)),
-		)...)
+		)
+		// Same service and checks on both listeners; only the TCP one does TLS itself.
+		var wsServer *grpc.Server
+		var wsLis *wsListener
+		if wsListenAddr != "" {
+			if wsLis, err = listenWS(wsListenAddr, token); err != nil {
+				return err
+			}
+			defer wsLis.Close()
+			wsServer = grpc.NewServer(serverOpts...)
+		}
+		if tlsConf != nil {
+			serverOpts = append(serverOpts, grpc.Creds(credentials.NewTLS(tlsConf)))
+		}
+		grpcServer := grpc.NewServer(serverOpts...)
 
 		lis, err := net.Listen("tcp", listenAddr)
 		if err != nil {
@@ -177,7 +196,11 @@ flags.`,
 			fmt.Fprintf(os.Stderr, "wackypub tcp-serve: listening on %s (workspace %s) plaintext\n", lis.Addr(), wsDir)
 		}
 
-		serveErr := make(chan error, 1)
+		serveErr := make(chan error, 2)
+		if wsServer != nil {
+			fmt.Fprintf(os.Stderr, "wackypub tcp-serve: WebSocket on %s%s, no TLS of its own (expects a reverse proxy)\n", wsLis.Addr(), wsBridgePath)
+			go func() { serveErr <- wsServer.Serve(wsLis) }()
+		}
 		go func() {
 			serveErr <- grpcServer.Serve(lis)
 		}()
@@ -189,7 +212,16 @@ flags.`,
 			// not unblock Accept on a single-conn listener), then let in-flight
 			// turns finish or cancel per the existing cancellation semantics.
 			_ = lis.Close()
+			// Both at once: a client that is slow to finish on one listener must not delay
+			// the goodbye to the clients of the other.
+			var drain sync.WaitGroup
+			if wsServer != nil {
+				_ = wsLis.Close()
+				drain.Add(1)
+				go func() { defer drain.Done(); wsServer.GracefulStop() }()
+			}
 			grpcServer.GracefulStop()
+			drain.Wait()
 			fmt.Fprintln(os.Stderr, "wackypub tcp-serve: drained, exiting")
 			return nil
 		case err := <-serveErr:
@@ -200,6 +232,7 @@ flags.`,
 
 var (
 	listenAddr    string
+	wsListenAddr  string
 	tlsCertPath   string
 	tlsKeyPath    string
 	tlsSelfSigned bool
@@ -215,6 +248,7 @@ var (
 
 func init() {
 	tcpServeCmd.Flags().StringVar(&listenAddr, "listen", "127.0.0.1:8423", "TCP listen address (loopback by default; non-loopback requires "+serveTokenEnv+")")
+	tcpServeCmd.Flags().StringVar(&wsListenAddr, "ws-listen", "", "also serve over WebSocket at "+wsBridgePath+" on this address, for a reverse proxy with TLS (always requires "+serveTokenEnv+")")
 	tcpServeCmd.Flags().StringVar(&tlsCertPath, "tls-cert", "", "path to the TLS certificate (PEM); requires --tls-key")
 	tcpServeCmd.Flags().StringVar(&tlsKeyPath, "tls-key", "", "path to the TLS private key (PEM); requires --tls-cert")
 	tcpServeCmd.Flags().BoolVar(&tlsSelfSigned, "tls-self-signed", false, "generate an ECDSA P-256 self-signed certificate at startup bound to the listen addresses")

@@ -31,17 +31,20 @@ const bridgeHopsMD = "wackypub-bridge-hops"
 const maxBridgeMsgBytes = 50 << 20
 
 var tcpBridgeCmd = &cobra.Command{
-	Use:   "tcp-bridge --remote host:port [--token-file F]",
+	Use:   "tcp-bridge --remote host:port|wss://host/v1/bridge [--token-file F]",
 	Short: "bridge the stdio agent protocol to a remote tcp-serve",
 	Long: "Speaks the stdio agent protocol on stdin/stdout and forwards every RPC to a remote " +
 		"tcp-serve over gRPC, clearing WorkspaceDir so the server uses its own workspace. " +
-		"The token comes from --token-file or WACKYPUB_SERVE_TOKEN, never from an argument.",
+		"The token comes from --token-file or WACKYPUB_SERVE_TOKEN, never from an argument.\n\n" +
+		"A wss:// remote reaches a tcp-serve --ws-listen behind an HTTPS reverse proxy. It honours " +
+		"HTTPS_PROXY and verifies the certificate with the system root store; the --tls flags " +
+		"apply to host:port remotes only.",
 	RunE: runTcpBridge,
 }
 
 func init() {
 	f := tcpBridgeCmd.Flags()
-	f.String("remote", "", "host:port of the remote tcp-serve")
+	f.String("remote", "", "host:port of the remote tcp-serve, or wss://host/v1/bridge for its WebSocket listener")
 	f.String("token-file", "", "file holding the bearer token")
 	f.Bool("tls", false, "use TLS with the system root store")
 	f.String("tls-ca", "", "PEM CA file for server certificate verification")
@@ -107,15 +110,35 @@ func runTcpBridge(cmd *cobra.Command, args []string) error {
 	if err := validateCertFlags(certFile, keyFile, insecureOK); err != nil {
 		return err
 	}
-	host, _, err := net.SplitHostPort(remote)
-	if err != nil {
-		return fmt.Errorf("--remote must be host:port: %w", err)
-	}
+	useTLS := useTLSFlag || caFile != "" || pin != "" || certFile != ""
 	token, err := tokenFor(tokenFile)
 	if err != nil {
 		return err
 	}
-	useTLS := useTLSFlag || caFile != "" || pin != "" || certFile != ""
+	if u, isWS, err := parseWSRemote(remote); isWS {
+		if err != nil {
+			return err
+		}
+		if useTLS {
+			return fmt.Errorf("the --tls flags apply to host:port remotes only: wss:// always verifies the server with the system root store")
+		}
+		if u.Scheme == "ws" && !insecureOK && !isLoopbackHost(u.Hostname()) {
+			return fmt.Errorf("refusing a token over plaintext to %s: use wss:// or --allow-insecure-plaintext", u.Hostname())
+		}
+		conn, err := grpc.NewClient("passthrough:///"+u.Host, append(bridgeDialOptions(token),
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return dialWS(ctx, u, token) }),
+		)...)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		return serveStdioBridge(conn)
+	}
+	host, _, err := net.SplitHostPort(remote)
+	if err != nil {
+		return fmt.Errorf("--remote must be host:port or a wss:// URL: %w", err)
+	}
 	if err := refusePlaintext(host, useTLS, insecureOK); err != nil {
 		return err
 	}
@@ -128,7 +151,7 @@ func runTcpBridge(cmd *cobra.Command, args []string) error {
 }
 
 func dialBridge(remote, token, caFile, pin, certFile, keyFile string, useTLS bool) (*grpc.ClientConn, error) {
-	var opts []grpc.DialOption
+	opts := bridgeDialOptions(token)
 	if useTLS {
 		cfg := &tls.Config{ServerName: remoteHost(remote)}
 		if caFile != "" {
@@ -169,13 +192,19 @@ func dialBridge(remote, token, caFile, pin, certFile, keyFile string, useTLS boo
 	} else {
 		opts = append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	}
+	return grpc.NewClient(remote, opts...)
+}
+
+// bridgeDialOptions are the options every bridge connection needs, whatever its transport.
+func bridgeDialOptions(token string) []grpc.DialOption {
+	opts := []grpc.DialOption{
+		grpc.WithCodec(bytesCodec{}),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxBridgeMsgBytes), grpc.MaxCallSendMsgSize(maxBridgeMsgBytes)),
+	}
 	if token != "" {
 		opts = append(opts, grpc.WithPerRPCCredentials(perRPCToken{token}))
 	}
-	opts = append(opts, grpc.WithCodec(bytesCodec{}),
-		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxBridgeMsgBytes), grpc.MaxCallSendMsgSize(maxBridgeMsgBytes)),
-	)
-	return grpc.NewClient(remote, opts...)
+	return opts
 }
 
 // clientCertPair loads the PEM client certificate/key pair presented to the
