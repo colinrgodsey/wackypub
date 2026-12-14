@@ -445,6 +445,80 @@ the rewrite.`,
 	},
 }
 
+// wackypub agent <agent_id> strip-thinking OR wackypub agent strip-thinking <agent_id>
+var agentStripThinkingCmd = &cobra.Command{
+	Use:   "strip-thinking [agent_id]",
+	Short: "Permanently remove all thinking (Thought parts, signatures, reasoning_details) from an agent's session.jsonl",
+	Long: `Permanently removes every Thought-marked part from every turn in
+<ws_dir>/<agent_id>/session.jsonl, together with thought signatures (Gemini's
+ThoughtSignature) and OpenRouter reasoning_details block metadata - a signature
+without its thinking is useless or rejected on replay. Everything else is
+preserved: user and assistant text, tool calls, tool results and media, and
+every tool call keeps its result. A turn that held only thinking is kept as an
+empty assistant turn.
+
+Unlike strip-signatures - which removes only the opaque signatures and blobs
+and leaves readable thinking text in place - this removes the readable
+thinking itself. Use it when a session's thinking should stop being replayed,
+for example when an agent has looped in its thinking and the saved session
+keeps encouraging the loop. A full compaction does not necessarily clear a
+loop: recent turns are kept verbatim, and the compaction summary can
+re-describe looped thinking.
+
+WARNING (D5): some providers require prior reasoning to be replayed. DeepSeek
+V4 in thinking mode returns a 400 when earlier reasoning_content is missing,
+and Kimi K2 Thinking expects it across tool calls. Later turns in this session
+may be rejected by such providers. That tradeoff is the operator's to make;
+this command exists to break thinking loops, not to prepare a provider switch.
+
+The original file is backed up to
+<ws_dir>/<agent_id>/session.jsonl.bak-<unix-timestamp> before the rewrite, and
+the backup path is printed. The removal is otherwise irreversible.
+
+Acquires the session lock for the duration of the rewrite and waits if a turn
+is in flight.`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		wsDir, err := GetWorkspaceDir()
+		if err != nil {
+			return err
+		}
+		sdk := newSDK(wsDir)
+
+		var agentID string
+		if len(args) >= 1 {
+			agentID = args[0]
+		}
+
+		if agentID == "" {
+			return fmt.Errorf("agent_id is required. Usage: wackypub agent <agent_id> strip-thinking")
+		}
+
+		ctx, stop := signalCtx()
+		defer stop()
+		client, cleanup, err := adkAgent.ResolveAgentClient(ctx, sdk, agentID)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+
+		resp, err := client.StripThinking(ctx, &agentv1.StripThinkingRequest{
+			AgentId:      agentID,
+			WorkspaceDir: wsDir,
+		})
+		if err != nil {
+			return err
+		}
+
+		if resp.GetModifiedTurns() == 0 {
+			fmt.Printf("No thinking to remove in agent %q session (%s/session.jsonl).\n", agentID, sdk.AgentDir(agentID))
+			return nil
+		}
+		fmt.Printf("Removed thinking from %d turn(s) in agent %q session (%s/session.jsonl). Backup: %s\n",
+			resp.GetModifiedTurns(), agentID, sdk.AgentDir(agentID), resp.GetBackupPath())
+		return nil
+	},
+}
+
 // wackypub agent <agent_id> read-session OR wackypub agent read-session <agent_id>
 var agentReadSessionCmd = &cobra.Command{
 	Use:   "read-session [agent_id]",
@@ -1442,6 +1516,8 @@ func executeAgentDispatcher(cmd *cobra.Command, args []string) error {
 			return agentReplCmd.RunE(cmd, []string{agentID})
 		} else if subCmd == "strip-signatures" {
 			return agentStripSignaturesCmd.RunE(cmd, []string{agentID})
+		} else if subCmd == "strip-thinking" {
+			return agentStripThinkingCmd.RunE(cmd, []string{agentID})
 		} else if subCmd == "read-session" {
 			return agentReadSessionCmd.RunE(cmd, []string{agentID})
 		} else if subCmd == "read-memory" {
@@ -1593,6 +1669,10 @@ var agentFirstClassifications = map[string]AgentFirstClassification{
 		Status:    AgentFirstHandled,
 		Rationale: "Strips thought signatures from <agent_id>'s session via agentStripSignaturesCmd.RunE",
 	},
+	"strip-thinking": {
+		Status:    AgentFirstHandled,
+		Rationale: "Removes all thinking from <agent_id>'s session via agentStripThinkingCmd.RunE",
+	},
 	"read-session": {
 		Status:    AgentFirstHandled,
 		Rationale: "Reads session history for <agent_id> via agentReadSessionCmd.RunE",
@@ -1692,6 +1772,7 @@ func init() {
 	agentCmd.AddCommand(agentReplCmd)
 	agentCmd.AddCommand(agentCancelCmd)
 	agentCmd.AddCommand(agentStripSignaturesCmd)
+	agentCmd.AddCommand(agentStripThinkingCmd)
 	agentCmd.AddCommand(agentReadSessionCmd)
 	agentCmd.AddCommand(agentReadMemoryCmd)
 	agentCmd.AddCommand(agentRenderPromptCmd)

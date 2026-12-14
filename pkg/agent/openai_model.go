@@ -1,7 +1,10 @@
 package agent
 
 import (
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -252,4 +255,85 @@ func StripSessionSignatures(agentDir string) (int, error) {
 		return 0, err
 	}
 	return modified, nil
+}
+
+// StripSessionThinking rewrites <agentDir>/session.jsonl in place, removing
+// every Thought-marked part from every turn, together with thought signatures
+// (Gemini ThoughtSignature) and OpenRouter reasoning_details block metadata -
+// a signature without its thinking is useless or rejected by the provider.
+// Everything else is preserved: user and assistant text, tool calls, tool
+// results and media; a tool call always keeps its result. Signatures left on
+// surviving parts are removed via StripSignatures. A turn that held only
+// thinking is kept as an empty model turn, so replay (which prunes zero-part
+// turns and merges adjacent user turns) never sees two consecutive user turns.
+//
+// This deletes readable reasoning text - the manual operator counterpart of
+// strip-signatures, for a session whose thinking should stop being replayed
+// (e.g. a session whose thinking has looped). The operator explicitly accepts
+// the provider-replay risk documented in D5.
+//
+// Before the rewrite, the original file is copied to
+// session.jsonl.bak-<unix-timestamp> in the same directory so the removal can
+// be reverted. Returns the number of turns modified and the backup path
+// ("" when nothing was removed). Does not acquire the session lock; callers
+// must hold it (see AgentSDK.StripThinking).
+func StripSessionThinking(agentDir string) (int, string, error) {
+	turns, err := ReadSessionTurns(agentDir)
+	if err != nil {
+		return 0, "", err
+	}
+
+	modified := 0
+	stripped := make([]*genai.Content, len(turns))
+	for i, t := range turns {
+		out, changed := stripThinkingTurn(t)
+		if changed {
+			modified++
+		}
+		stripped[i] = out
+	}
+
+	if modified == 0 {
+		return 0, "", nil
+	}
+
+	sessionPath := filepath.Join(agentDir, SessionFileName)
+	info, err := os.Stat(sessionPath)
+	if err != nil {
+		return 0, "", fmt.Errorf("stat session file: %w", err)
+	}
+	orig, err := os.ReadFile(sessionPath)
+	if err != nil {
+		return 0, "", fmt.Errorf("read session file for backup: %w", err)
+	}
+	backupPath := fmt.Sprintf("%s.bak-%d", sessionPath, time.Now().Unix())
+	if err := os.WriteFile(backupPath, orig, info.Mode().Perm()); err != nil {
+		return 0, "", fmt.Errorf("write session backup: %w", err)
+	}
+	if err := WriteSessionTurns(agentDir, stripped); err != nil {
+		return 0, "", err
+	}
+	return modified, backupPath, nil
+}
+
+// stripThinkingTurn removes every Thought-marked part from c and strips
+// signatures from the survivors, returning the result and whether anything
+// changed. A turn left with no parts is kept as an empty turn.
+func stripThinkingTurn(c *genai.Content) (*genai.Content, bool) {
+	if c == nil {
+		return c, false
+	}
+	hadThinking := false
+	kept := make([]*genai.Part, 0, len(c.Parts))
+	for _, p := range c.Parts {
+		if p != nil && p.Thought {
+			hadThinking = true
+			continue
+		}
+		kept = append(kept, p)
+	}
+	if !hadThinking && !contentHasSignatures(c) {
+		return c, false
+	}
+	return StripSignatures(&genai.Content{Role: c.Role, Parts: kept}), true
 }

@@ -1744,6 +1744,41 @@ func (s *AgentSDK) StripSignatures(ctx context.Context, req *agentv1.StripSignat
 	}, nil
 }
 
+// StripThinking implements the behavior defined in proto/wackypub/v1/agent.proto.
+func (s *AgentSDK) StripThinking(ctx context.Context, req *agentv1.StripThinkingRequest) (*agentv1.StripThinkingResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("request cannot be nil")
+	}
+	agentID := req.GetAgentId()
+	if agentID == "" {
+		return nil, errAgentIDRequired
+	}
+
+	if _, err := ValidateAgentTarget(agentID); err != nil {
+		return nil, err
+	}
+
+	wsDir := s.WorkspaceDir
+	if req.GetWorkspaceDir() != "" {
+		wsDir = req.GetWorkspaceDir()
+	}
+	agentDir := filepath.Join(wsDir, agentID)
+	lock, err := AcquireSessionLockContext(ctx, agentDir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to acquire session lock: %w", err)
+	}
+	defer lock.Release()
+
+	modified, backupPath, err := StripSessionThinking(agentDir)
+	if err != nil {
+		return nil, err
+	}
+	return &agentv1.StripThinkingResponse{
+		ModifiedTurns: int32(modified),
+		BackupPath:    backupPath,
+	}, nil
+}
+
 // CompactSessionOptions specifies optional configuration and runtime overrides for compaction (D83, D84).
 type CompactSessionOptions struct {
 	ConfigOverride *CompactConfig
