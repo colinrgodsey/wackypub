@@ -46,6 +46,8 @@ func init() {
 	f.Bool("tls", false, "use TLS with the system root store")
 	f.String("tls-ca", "", "PEM CA file for server certificate verification")
 	f.String("tls-fingerprint", "", "sha256 fingerprint the server certificate must match")
+	f.String("tls-cert", "", "PEM client certificate to present to the server (with --tls-key; turns TLS on)")
+	f.String("tls-key", "", "PEM private key for --tls-cert (must not be readable by other users)")
 	f.Bool("allow-insecure-plaintext", false, "allow a token over plaintext to a non-loopback host")
 	RootCmd.AddCommand(tcpBridgeCmd)
 }
@@ -71,6 +73,17 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// validateCertFlags reports flag-level misuse of the client certificate flags.
+func validateCertFlags(certFile, keyFile string, insecureOK bool) error {
+	if (certFile == "") != (keyFile == "") {
+		return fmt.Errorf("--tls-cert and --tls-key must be used together")
+	}
+	if certFile != "" && insecureOK {
+		return fmt.Errorf("--tls-cert/--tls-key cannot be combined with --allow-insecure-plaintext: a client certificate only matters on a verified TLS connection")
+	}
+	return nil
+}
+
 // refusePlaintext is the plaintext policy as a pure function so tests can call it.
 func refusePlaintext(host string, useTLS, insecureOK bool) error {
 	if useTLS || insecureOK || isLoopbackHost(host) {
@@ -85,9 +98,14 @@ func runTcpBridge(cmd *cobra.Command, args []string) error {
 	useTLSFlag, _ := cmd.Flags().GetBool("tls")
 	caFile, _ := cmd.Flags().GetString("tls-ca")
 	pin, _ := cmd.Flags().GetString("tls-fingerprint")
+	certFile, _ := cmd.Flags().GetString("tls-cert")
+	keyFile, _ := cmd.Flags().GetString("tls-key")
 	insecureOK, _ := cmd.Flags().GetBool("allow-insecure-plaintext")
 	if remote == "" {
 		return fmt.Errorf("--remote is required")
+	}
+	if err := validateCertFlags(certFile, keyFile, insecureOK); err != nil {
+		return err
 	}
 	host, _, err := net.SplitHostPort(remote)
 	if err != nil {
@@ -97,11 +115,11 @@ func runTcpBridge(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	useTLS := useTLSFlag || caFile != "" || pin != ""
+	useTLS := useTLSFlag || caFile != "" || pin != "" || certFile != ""
 	if err := refusePlaintext(host, useTLS, insecureOK); err != nil {
 		return err
 	}
-	conn, err := dialBridge(remote, token, caFile, pin, useTLS)
+	conn, err := dialBridge(remote, token, caFile, pin, certFile, keyFile, useTLS)
 	if err != nil {
 		return err
 	}
@@ -109,7 +127,7 @@ func runTcpBridge(cmd *cobra.Command, args []string) error {
 	return serveStdioBridge(conn)
 }
 
-func dialBridge(remote, token, caFile, pin string, useTLS bool) (*grpc.ClientConn, error) {
+func dialBridge(remote, token, caFile, pin, certFile, keyFile string, useTLS bool) (*grpc.ClientConn, error) {
 	var opts []grpc.DialOption
 	if useTLS {
 		cfg := &tls.Config{ServerName: remoteHost(remote)}
@@ -140,6 +158,13 @@ func dialBridge(remote, token, caFile, pin string, useTLS bool) (*grpc.ClientCon
 				return nil
 			}
 		}
+		if certFile != "" {
+			certs, err := clientCertPair(certFile, keyFile)
+			if err != nil {
+				return nil, err
+			}
+			cfg.Certificates = certs
+		}
 		opts = append(opts, grpc.WithTransportCredentials(credentials.NewTLS(cfg)))
 	} else {
 		opts = append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -151,6 +176,32 @@ func dialBridge(remote, token, caFile, pin string, useTLS bool) (*grpc.ClientCon
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxBridgeMsgBytes), grpc.MaxCallSendMsgSize(maxBridgeMsgBytes)),
 	)
 	return grpc.NewClient(remote, opts...)
+}
+
+// clientCertPair loads the PEM client certificate/key pair presented to the
+// server. A key file readable by other users is refused before it is read:
+// the key outlives the connection and 0600 is the only acceptable mode.
+func clientCertPair(certFile, keyFile string) ([]tls.Certificate, error) {
+	info, err := os.Stat(keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("tls key file: %w", err)
+	}
+	if m := info.Mode() & 0o044; m != 0 {
+		return nil, fmt.Errorf("tls key file %s is readable by other users (mode 0%o); chmod it to 0600 before use", keyFile, info.Mode())
+	}
+	certPEM, err := os.ReadFile(certFile)
+	if err != nil {
+		return nil, fmt.Errorf("reading client certificate: %w", err)
+	}
+	keyPEM, err := os.ReadFile(keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("reading client key: %w", err)
+	}
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("client certificate/key pair: %w", err)
+	}
+	return []tls.Certificate{pair}, nil
 }
 
 func remoteHost(remote string) string {
