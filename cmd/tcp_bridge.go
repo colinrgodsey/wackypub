@@ -33,7 +33,7 @@ const bridgeHopsMD = "wackypub-bridge-hops"
 const maxBridgeMsgBytes = 50 << 20
 
 var tcpBridgeCmd = &cobra.Command{
-	Use:   "tcp-bridge --remote host:port|wss://host/v1/bridge [--token-file F]",
+	Use:   "tcp-bridge --remote host:port|wss://host/v1/bridge|https://host/v1/rpc [--token-file F]",
 	Short: "bridge the stdio agent protocol to a remote tcp-serve",
 	Long: "Speaks the stdio agent protocol on stdin/stdout and forwards every RPC to a remote " +
 		"tcp-serve over gRPC, clearing WorkspaceDir so the server uses its own workspace. " +

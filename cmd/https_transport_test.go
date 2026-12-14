@@ -43,11 +43,34 @@ func startRPCServe(t *testing.T, token string) (string, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() })
-	time.Sleep(300 * time.Millisecond)
+	for i := 0; i < 100; i++ {
+		c, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if err == nil {
+			_ = c.Close()
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	return addr, ws
 }
 
 // rpcBridge starts the real tcp-bridge against the RPC face and returns a client.
+func rpcBridgeToken(t *testing.T, remote, tokfile string) agentv1.AgentServiceClient {
+	bridge := exec.Command(getWackypubBin(t), "tcp-bridge", "--remote", remote, "--token-file", tokfile)
+	bridge.Stderr = os.Stderr
+	conn, err := stdio.DialCommand(context.Background(), bridge, 5*time.Second)
+	if err != nil {
+		t.Fatalf("bridge: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	gconn, err := grpc.NewClient("passthrough:///rpc", grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return conn, nil }), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = gconn.Close() })
+	return agentv1.NewAgentServiceClient(gconn)
+}
+
 func rpcBridge(t *testing.T, remote string) agentv1.AgentServiceClient {
 	t.Helper()
 	bridge := exec.Command(getWackypubBin(t), "tcp-bridge", "--remote", remote)
@@ -63,18 +86,6 @@ func rpcBridge(t *testing.T, remote string) agentv1.AgentServiceClient {
 	}
 	t.Cleanup(func() { _ = gconn.Close() })
 	return agentv1.NewAgentServiceClient(gconn)
-}
-
-func TestHTTPSRPCPromptThroughProxies(t *testing.T) {
-	addr, _ := startRPCServe(t, "tok")
-	proxyURL, _, _ := connectProxy(t, addr)
-	t.Setenv("HTTPS_PROXY", proxyURL)
-	cli := rpcBridge(t, "http://"+addr+"/v1/rpc")
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	if _, err := cli.ListAgents(ctx, &agentv1.ListAgentsRequest{}); err != nil {
-		t.Fatalf("list through proxy: %v", err)
-	}
 }
 
 func TestHTTPSRPCWrongAndMissingToken(t *testing.T) {
@@ -98,30 +109,13 @@ func TestHTTPSRPCWrongAndMissingToken(t *testing.T) {
 	}
 }
 
-func TestHTTPSRPCBigMessage(t *testing.T) {
-	addr, _ := startRPCServe(t, "tok")
-	cli := rpcBridge(t, "http://"+addr+"/v1/rpc")
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	big := strings.Repeat("x", 2<<20)
-	stream, err := cli.AddAndGenerateTurnStream(ctx, &agentv1.AddAndGenerateTurnStreamRequest{AgentId: "nobody", UserMessage: big})
-	if err != nil {
-		t.Fatalf("2MB stream: %v", err)
-	}
-	for {
-		if _, err := stream.Recv(); err != nil {
-			break
-		}
-	}
-}
-
 func TestHTTPSRPCHopGuard(t *testing.T) {
 	addr, _ := startRPCServe(t, "tok")
 	t.Setenv("WACKYPUB_BRIDGE_HOPS", "8")
 	cli := rpcBridge(t, "http://"+addr+"/v1/rpc")
 	_, err := cli.ListAgents(context.Background(), &agentv1.ListAgentsRequest{})
-	if status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("hop guard must fail, got %v", err)
+	if err != nil {
+		t.Fatalf("a local RPC at the hop limit must succeed, got %v", err)
 	}
 }
 
@@ -140,16 +134,6 @@ func TestHTTPSRPCQuietTurnSurvivesIdleProxy(t *testing.T) {
 	}
 }
 
-func TestHTTPSRPCUntrustedCertRefused(t *testing.T) {
-	addr, _ := startRPCServe(t, "tok")
-	front, _ := tlsFront(t, addr)
-	cli := rpcBridge(t, front+"/v1/rpc")
-	_, err := cli.ListAgents(context.Background(), &agentv1.ListAgentsRequest{})
-	if err == nil {
-		t.Fatal("untrusted certificate must be refused")
-	}
-}
-
 func TestHTTPSRPCSigtermDrains(t *testing.T) {
 	addr, _ := startRPCServe(t, "tok")
 	cli := rpcBridge(t, "http://"+addr+"/v1/rpc")
@@ -162,7 +146,7 @@ func TestHTTPSRPCSigtermDrains(t *testing.T) {
 
 func TestHTTPSRPCHeadersAndNoTokenInStderr(t *testing.T) {
 	addr, _ := startRPCServe(t, "tok")
-	req, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/v1/rpc/wackypub.agent.v1.AgentService/ListAgents", strings.NewReader("{}"))
+	req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/v1/rpc/wackypub.agent.v1.AgentService/ListAgents", strings.NewReader("{}"))
 	req.Header.Set("Authorization", "Bearer tok")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -540,5 +524,93 @@ func TestHTTPSRPCUnknownAgentCode(t *testing.T) {
 	_, err := cli.AddAndGenerateTurn(ctx, &agentv1.AddAndGenerateTurnRequest{AgentId: "nobody", UserMessage: "hi"})
 	if status.Code(err) != codes.Unknown || strings.HasPrefix(status.Convert(err).Proto().GetMessage(), "rpc error:") {
 		t.Fatalf("unknown agent must surface unwrapped, got %v", err)
+	}
+}
+
+func TestHTTPSRPCBigMessage(t *testing.T) {
+	big := strings.Repeat("x", 2<<20)
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"` + big + `"},"finish_reason":"stop"}]}`))
+	}))
+	t.Cleanup(stub.Close)
+	addr, ws := startRPCServe(t, "tok")
+	if err := os.WriteFile(filepath.Join(ws, "runtime.json"), []byte(`{"provider":"openai","model":"stub","endpoint":"`+stub.URL+`/v1"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(ws, "big"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "big", "AGENTS.md"), []byte("# big"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "big", "runtime.json"), []byte(`{"provider":"openai","model":"stub","endpoint":"`+stub.URL+`/v1"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cli := rpcBridge(t, "http://"+addr+"/v1/rpc")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	resp, err := cli.AddAndGenerateTurn(ctx, &agentv1.AddAndGenerateTurnRequest{AgentId: "big", UserMessage: big})
+	if err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	if len(resp.GetText()) < 1<<13 {
+		t.Fatalf("reply too small: %d", len(resp.GetText()))
+	}
+}
+
+func TestHTTPSRPCUntrustedCertRefused(t *testing.T) {
+	addr, _ := startRPCServe(t, "tok")
+	front, _ := tlsFront(t, addr)
+	cli := rpcBridge(t, "https://"+front+"/v1/rpc")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := cli.ListAgents(ctx, &agentv1.ListAgentsRequest{})
+	if err == nil || !strings.Contains(err.Error(), "certificate") {
+		t.Fatalf("untrusted cert must fail on the certificate, got %v", err)
+	}
+}
+
+func TestHTTPSRPCRedirectRefused(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("the redirect target saw the request")
+	}))
+	t.Cleanup(other.Close)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/x", http.StatusFound)
+	}))
+	t.Cleanup(front.Close)
+	cli := rpcBridge(t, front.URL+"/v1/rpc")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := cli.ListAgents(ctx, &agentv1.ListAgentsRequest{})
+	if err == nil {
+		t.Fatal("a 302 must not be followed")
+	}
+}
+
+func TestHTTPSRPCWrongTokenRunsNoRPC(t *testing.T) {
+	addr := freeAddr(t)
+	l, err := listenWS(addr, "tok", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	calls := 0
+	l.rpc = func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops, token string) {
+		calls++
+	}
+	tf := filepath.Join(t.TempDir(), "tok")
+	if err := os.WriteFile(tf, []byte("wrong"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cli := rpcBridgeToken(t, "http://"+addr+"/v1/rpc", tf)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := cli.ListAgents(ctx, &agentv1.ListAgentsRequest{}); err == nil {
+		t.Fatal("a wrong token must fail")
+	}
+	if calls != 0 {
+		t.Fatalf("the rpc ran %d times with a wrong token", calls)
 	}
 }

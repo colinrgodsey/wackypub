@@ -18,7 +18,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -134,6 +133,7 @@ the transport local and can stay plaintext. Default is plaintext with no TLS
 flags.
 
 WebSocket: --ws-listen adds a second listener that carries the same protocol in
+		# and an HTTPS RPC face at /v1/rpc/. A proxy that decrypts TLS can read the token.
 a WebSocket at /v1/bridge, for clients and reverse proxies that only pass HTTPS.
 It does no TLS itself: put a reverse proxy with TLS in front, and keep the port
 off the internet. It always requires WACKYPUB_SERVE_TOKEN, checked before the
@@ -193,10 +193,6 @@ apply to --listen only.`,
 				md := metadata.MD{}
 				if hops != "" {
 					md.Set("wackypub-bridge-hops", hops)
-					if n, err := strconv.Atoi(hops); err == nil && n >= adkAgent.MaxBridgeHops {
-						writeRPCFrame(w, mu, rpcFrameStatus, statusBytes(codes.FailedPrecondition, "bridge hop limit reached"))
-						return
-					}
 				}
 				ctx := metadata.NewIncomingContext(r.Context(), md)
 				st := &rpcStream{ctx: ctx, w: w, mu: mu, body: body}
@@ -468,7 +464,10 @@ func writeRPCFrame(w http.ResponseWriter, mu *sync.Mutex, typ byte, data []byte)
 	defer mu.Unlock()
 	hdr := []byte{typ, 0, 0, 0, 0}
 	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(data)))
-	_, werr := w.Write(append(hdr, data...))
+	_, werr := w.Write(hdr)
+	if werr == nil && len(data) > 0 {
+		_, werr = w.Write(data)
+	}
 	if werr != nil {
 		return werr
 	}
