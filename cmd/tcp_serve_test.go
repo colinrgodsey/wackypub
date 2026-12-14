@@ -212,8 +212,17 @@ func TestTCPServe_NonLoopbackRequiresToken(t *testing.T) {
 	wsDir, _ := stdioWorkspace(t, "x")
 
 	// 0.0.0.0 is non-loopback semantically even on a loopback-only host.
-	cmd := exec.Command(bin, "tcp-serve", "--listen", "0.0.0.0:0")
+	env := []string{}
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(e, serveTokenEnv+"=") {
+			env = append(env, e)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "tcp-serve", "--listen", "0.0.0.0:0")
 	cmd.Dir = wsDir
+	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatalf("non-loopback bind without token should fail, got success: %s", out)
