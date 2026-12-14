@@ -11,10 +11,8 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
-	"github.com/colinrgodsey/wackypub/pkg/wsconn"
 	"math/big"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -84,7 +82,7 @@ func checkToken(ctx context.Context, token string) error {
 	}
 	vals := md.Get("authorization")
 	for _, v := range vals {
-		if v == "Bearer "+token {
+		if bearerMatches(v, token) {
 			return nil
 		}
 	}
@@ -125,7 +123,13 @@ the caller - a TLS listener still requires the token exactly like a plaintext
 one. A gRPC client dialing a self-signed endpoint must present the generated
 cert (or InsecureSkipVerify, not recommended); the ssh-tunnel pattern keeps
 the transport local and can stay plaintext. Default is plaintext with no TLS
-flags.`,
+flags.
+
+WebSocket: --ws-listen adds a second listener that carries the same protocol in
+a WebSocket at /v1/bridge, for clients and reverse proxies that only pass HTTPS.
+It does no TLS itself: put a reverse proxy with TLS in front, and keep the port
+off the internet. It always requires WACKYPUB_SERVE_TOKEN, checked before the
+upgrade and again on every RPC. The TLS flags apply to --listen only.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		wsDir, err := GetWorkspaceDir()
@@ -154,16 +158,27 @@ flags.`,
 			grpc.MaxRecvMsgSize(maxGRPCMsgSize),
 			grpc.MaxSendMsgSize(maxGRPCMsgSize),
 		)
-		if tlsConf != nil {
-			serverOpts = append(serverOpts, grpc.Creds(credentials.NewTLS(tlsConf)))
-		}
 		router := adkAgent.NewRoutingServer(sdk)
 		router.Boundary = true
-		grpcServer := grpc.NewServer(append(serverOpts,
+		serverOpts = append(serverOpts,
 			router.UnknownServiceHandler(),
 			grpc.ChainUnaryInterceptor(tokenInterceptor(token)),
 			grpc.ChainStreamInterceptor(tokenStreamInterceptor(token)),
-		)...)
+		)
+		// Same service and checks on both listeners; only the TCP one does TLS itself.
+		var wsServer *grpc.Server
+		var wsLis *wsListener
+		if wsListenAddr != "" {
+			if wsLis, err = listenWS(wsListenAddr, token); err != nil {
+				return err
+			}
+			defer wsLis.Close()
+			wsServer = grpc.NewServer(serverOpts...)
+		}
+		if tlsConf != nil {
+			serverOpts = append(serverOpts, grpc.Creds(credentials.NewTLS(tlsConf)))
+		}
+		grpcServer := grpc.NewServer(serverOpts...)
 
 		lis, err := net.Listen("tcp", listenAddr)
 		if err != nil {
@@ -179,26 +194,10 @@ flags.`,
 			fmt.Fprintf(os.Stderr, "wackypub tcp-serve: listening on %s (workspace %s) plaintext\n", lis.Addr(), wsDir)
 		}
 
-		serveErr := make(chan error, 1)
-
-		if wsListenAddr != "" {
-			mux := http.NewServeMux()
-			mux.HandleFunc("/v1/bridge", func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet {
-					http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-					return
-				}
-				conn, err := wsconn.ServerUpgrade(w, r, token)
-				if err != nil {
-					return
-				}
-				go serveWSConn(conn, router)
-			})
-			go func() {
-				if err := (&http.Server{Addr: wsListenAddr, Handler: mux}).ListenAndServe(); err != nil {
-					fmt.Fprintf(os.Stderr, "wackypub tcp-serve: ws-listen: %v", err)
-				}
-			}()
+		serveErr := make(chan error, 2)
+		if wsServer != nil {
+			fmt.Fprintf(os.Stderr, "wackypub tcp-serve: WebSocket on %s%s, no TLS of its own (expects a reverse proxy)\n", wsLis.Addr(), wsBridgePath)
+			go func() { serveErr <- wsServer.Serve(wsLis) }()
 		}
 		go func() {
 			serveErr <- grpcServer.Serve(lis)
@@ -211,6 +210,10 @@ flags.`,
 			// not unblock Accept on a single-conn listener), then let in-flight
 			// turns finish or cancel per the existing cancellation semantics.
 			_ = lis.Close()
+			if wsServer != nil {
+				_ = wsLis.Close()
+				wsServer.GracefulStop()
+			}
 			grpcServer.GracefulStop()
 			fmt.Fprintln(os.Stderr, "wackypub tcp-serve: drained, exiting")
 			return nil
@@ -221,8 +224,8 @@ flags.`,
 }
 
 var (
-	wsListenAddr  string
 	listenAddr    string
+	wsListenAddr  string
 	tlsCertPath   string
 	tlsKeyPath    string
 	tlsSelfSigned bool
@@ -237,13 +240,13 @@ var (
 )
 
 func init() {
-	tcpServeCmd.Flags().StringVar(&listenAddr, "listen", "127.0.0.1:8423", "TCP listen address")
-	tcpServeCmd.Flags().StringVar(&wsListenAddr, "ws-listen", "", "also serve the bridge protocol over WebSocket at /v1/bridge")
+	tcpServeCmd.Flags().StringVar(&listenAddr, "listen", "127.0.0.1:8423", "TCP listen address (loopback by default; non-loopback requires "+serveTokenEnv+")")
+	tcpServeCmd.Flags().StringVar(&wsListenAddr, "ws-listen", "", "also serve over WebSocket at "+wsBridgePath+" on this address, for a reverse proxy with TLS (always requires "+serveTokenEnv+")")
 	tcpServeCmd.Flags().StringVar(&tlsCertPath, "tls-cert", "", "path to the TLS certificate (PEM); requires --tls-key")
 	tcpServeCmd.Flags().StringVar(&tlsKeyPath, "tls-key", "", "path to the TLS private key (PEM); requires --tls-cert")
-	tcpServeCmd.Flags().BoolVar(&tlsSelfSigned, "tls-self-signed", false, "generate an ECDSA P-256 self-signed certificate")
-	tcpServeCmd.Flags().StringVar(&tlsCertOut, "tls-cert-out", "", "with --tls-self-signed, write the generated certificate PEM here")
-	tcpServeCmd.Flags().StringVar(&tlsClientCA, "tls-client-ca", "", "require a client certificate signed by this CA")
+	tcpServeCmd.Flags().BoolVar(&tlsSelfSigned, "tls-self-signed", false, "generate an ECDSA P-256 self-signed certificate at startup bound to the listen addresses")
+	tcpServeCmd.Flags().StringVar(&tlsCertOut, "tls-cert-out", "", "with --tls-self-signed, write the generated certificate (PEM) here for client pinning")
+	tcpServeCmd.Flags().StringVar(&tlsClientCA, "tls-client-ca", "", "require a client certificate signed by this CA (PEM); requires TLS (--tls-cert/--tls-key or --tls-self-signed)")
 }
 
 // tlsConfigForFlags builds the grpc TLS credentials for the server, or nil for
@@ -367,24 +370,3 @@ func sha256Sum(b []byte) string {
 	sum := sha256.Sum256(b)
 	return fmt.Sprintf("%x", sum)
 }
-
-// serveWSConn serves one WebSocket conn as a gRPC connection.
-func serveWSConn(conn net.Conn, router *adkAgent.RoutingServer) {
-	srv := grpc.NewServer(router.UnknownServiceHandler())
-	_ = srv
-	lis := &wsListener{ch: make(chan net.Conn, 1)}
-	lis.ch <- conn
-	_ = srv.Serve(lis)
-}
-
-// wsListener hands out a single conn then blocks.
-type wsListener struct{ ch chan net.Conn }
-
-func (l *wsListener) Accept() (net.Conn, error) { return <-l.ch, nil }
-func (l *wsListener) Close() error              { return nil }
-func (l *wsListener) Addr() net.Addr            { return wsAddr{} }
-
-type wsAddr struct{}
-
-func (wsAddr) Network() string { return "ws" }
-func (wsAddr) String() string  { return "ws" }
