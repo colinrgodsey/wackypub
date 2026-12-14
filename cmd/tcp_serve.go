@@ -1,19 +1,6 @@
 package cmd
 
 import (
-	"google.golang.org/protobuf/reflect/protoregistry"
-	"strconv"
-
-	"google.golang.org/protobuf/reflect/protoreflect"
-
-	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
-	"io"
-	"net/http"
-
-	"google.golang.org/protobuf/proto"
-
-	"encoding/binary"
-
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -22,25 +9,32 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/binary"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	adkAgent "github.com/colinrgodsey/wackypub/pkg/agent"
 	"github.com/spf13/cobra"
+	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
-
-	adkAgent "github.com/colinrgodsey/wackypub/pkg/agent"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
 // serveTokenEnv is the shared bearer secret for TCP serving. The protocol is

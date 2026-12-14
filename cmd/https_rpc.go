@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
@@ -19,13 +20,26 @@ import (
 )
 
 // rpcIdleLimit is how long the client waits for any frame before giving up.
-const rpcIdleLimit = 60 * time.Second
+var rpcIdleLimit = 60 * time.Second
 
 // httpsRPC implements grpc.ClientConnInterface over plain HTTPS requests.
 type httpsRPC struct {
 	base  string
 	token string
 	hc    *http.Client
+}
+
+func mapRPCError(err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return status.Error(codes.Unavailable, "reply ended without a final status")
+	}
+	if errors.Is(err, context.Canceled) {
+		return status.Error(codes.Canceled, "cancelled")
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return status.Error(codes.DeadlineExceeded, "deadline")
+	}
+	return err
 }
 
 func (c *httpsRPC) Invoke(ctx context.Context, method string, args, reply any, _ ...grpc.CallOption) error {
@@ -35,10 +49,7 @@ func (c *httpsRPC) Invoke(ctx context.Context, method string, args, reply any, _
 	}
 	resp, err := c.do(ctx, method, body)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return status.Error(codes.Canceled, "cancelled")
-		}
-		return err
+		return mapRPCError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized {
@@ -123,7 +134,7 @@ func readRPCFrames(r io.Reader, reply any) error {
 	for {
 		typ, data, err := nextRPCFrame(r)
 		if err != nil {
-			return err
+			return mapRPCError(err)
 		}
 		switch typ {
 		case rpcFrameMessage:
@@ -147,7 +158,7 @@ func readRPCFrames(r io.Reader, reply any) error {
 func readRPCFrame(r io.Reader, m any) error {
 	typ, data, err := nextRPCFrame(r)
 	if err != nil {
-		return err
+		return mapRPCError(err)
 	}
 	switch typ {
 	case rpcFrameMessage:
@@ -167,9 +178,6 @@ func readRPCFrame(r io.Reader, m any) error {
 
 // nextRPCFrame reads one type+length+data frame, ignoring heartbeats.
 func nextRPCFrame(r io.Reader) (byte, []byte, error) {
-	if dl, ok := r.(interface{ SetReadDeadline(time.Time) }); ok {
-		_ = dl
-	}
 	hdr := make([]byte, 5)
 	if _, err := io.ReadFull(r, hdr); err != nil {
 		if errors.Is(err, io.EOF) {
@@ -183,7 +191,10 @@ func nextRPCFrame(r io.Reader) (byte, []byte, error) {
 	}
 	data := make([]byte, length)
 	if _, err := io.ReadFull(r, data); err != nil {
-		return 0, nil, err
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return 0, nil, status.Error(codes.Unavailable, "reply ended without a final status")
+		}
+		return 0, nil, mapRPCError(err)
 	}
 	return hdr[0], data, nil
 }
@@ -209,18 +220,19 @@ func unmarshalInto(data []byte, v any) error {
 type idleReader struct {
 	r     io.Reader
 	timer *time.Timer
+	fired atomic.Bool
 }
 
 func (i *idleReader) Read(p []byte) (int, error) {
-	if i.timer != nil {
-		i.timer.Stop()
-	}
 	n, err := i.r.Read(p)
-	if err != nil && strings.Contains(err.Error(), "read on closed body") {
+	if err != nil && i.fired.Load() {
 		err = status.Error(codes.Unavailable, "no data for 60s")
 	}
 	if err == nil && n > 0 {
-		i.timer = time.AfterFunc(rpcIdleLimit, func() { _ = i.r.(interface{ Close() error }).Close() })
+		if i.timer != nil {
+			i.timer.Stop()
+		}
+		i.timer = time.AfterFunc(rpcIdleLimit, func() { i.fired.Store(true); _ = i.r.(interface{ Close() error }).Close() })
 	}
 	return n, err
 }

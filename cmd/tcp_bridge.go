@@ -1,10 +1,6 @@
 package cmd
 
 import (
-	"net/url"
-
-	"net/http"
-
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -13,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
@@ -129,7 +127,16 @@ func runTcpBridge(cmd *cobra.Command, args []string) error {
 		if ru.Scheme == "http" && !insecureOK && !isLoopbackHost(ru.Hostname()) {
 			return fmt.Errorf("refusing http:// to %s: use https:// or --allow-insecure-plaintext", ru.Hostname())
 		}
-		return serveStdioBridge(&httpsRPC{base: ru.String(), token: token, hc: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}})
+		return serveStdioBridge(&httpsRPC{base: ru.String(), token: token, hc: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			Transport: &http.Transport{Proxy: func(r *http.Request) (*url.URL, error) {
+				if r.URL.Scheme == "http" {
+					return nil, nil
+				}
+				if p := os.Getenv("HTTPS_PROXY"); p != "" {
+					return url.Parse(p)
+				}
+				return nil, nil
+			}}}})
 	}
 	if u, isWS, err := parseWSRemote(remote); isWS {
 		if err != nil {

@@ -2,10 +2,9 @@ package agent
 
 import (
 	"context"
-	"io"
-
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"

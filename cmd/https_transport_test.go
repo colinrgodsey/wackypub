@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -246,9 +247,12 @@ func TestHTTPSRPCRealPromptThroughProxies(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, "stub", "runtime.json"), []byte(`{"provider":"openai","model":"stub","endpoint":"`+stub.URL+`/v1"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	proxyURL, _, _ := connectProxy(t, addr)
-	t.Setenv("HTTPS_PROXY", proxyURL)
-	cli := rpcBridge(t, "http://"+addr+"/v1/rpc")
+	front, ca := tlsFront(t, addr)
+	proxy, tunnels, sent := connectProxy(t, front)
+	t.Setenv("HTTPS_PROXY", proxy)
+	t.Setenv("SSL_CERT_FILE", ca)
+	t.Setenv("NO_PROXY", "")
+	cli := rpcBridge(t, "https://"+front+"/v1/rpc")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	resp, err := cli.AddAndGenerateTurn(ctx, &agentv1.AddAndGenerateTurnRequest{AgentId: "stub", UserMessage: "ping-the-agent"})
@@ -264,6 +268,12 @@ func TestHTTPSRPCRealPromptThroughProxies(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "ping-the-agent") {
 		t.Fatal("the agent never received the prompt text")
+	}
+	if tunnels.Load() == 0 {
+		t.Fatal("the bridge did not use HTTPS_PROXY")
+	}
+	if s := sent.String(); strings.Contains(s, "tok") || strings.Contains(s, "ping-the-agent") {
+		t.Fatal("the proxy could read the token or the prompt")
 	}
 }
 
@@ -293,6 +303,7 @@ func TestHTTPSRPCStreamingOrder(t *testing.T) {
 	t.Cleanup(func() { _ = l.Close() })
 	var mu sync.Mutex
 	var times []time.Time
+	var recv []time.Time
 	l.rpc = func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops, token string) {
 		fm := &sync.Mutex{}
 		for i := 0; i < 3; i++ {
@@ -317,6 +328,9 @@ func TestHTTPSRPCStreamingOrder(t *testing.T) {
 			break
 		}
 		got = append(got, int(m.b[0]))
+		mu.Lock()
+		recv = append(recv, time.Now())
+		mu.Unlock()
 	}
 	if len(got) != 3 || got[0] != '0' || got[1] != '1' || got[2] != '2' {
 		t.Fatalf("order wrong: %v", got)
@@ -324,6 +338,11 @@ func TestHTTPSRPCStreamingOrder(t *testing.T) {
 	for i := 1; i < len(times); i++ {
 		if times[i].Before(times[i-1]) {
 			t.Fatal("arrivals out of order")
+		}
+	}
+	for i := 0; i+1 < len(times); i++ {
+		if !recv[i].Before(times[i+1]) {
+			t.Fatalf("message %d arrived after the next was written", i)
 		}
 	}
 }
@@ -335,11 +354,11 @@ func TestHTTPSRPCutMidReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = l.Close() })
-	calls := 0
+	var calls atomic.Int32
 	l.rpc = func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops, token string) {
-		calls++
+		calls.Add(1)
 		fm := &sync.Mutex{}
-		_ = writeRPCFrame(w, fm, rpcFrameMessage, []byte("first"))
+		_ = writeRPCFrame(w, fm, rpcFrameMessage, nil)
 		_, _ = w.Write([]byte{rpcFrameMessage, 0, 0, 0, 9})
 		hj, ok := w.(http.Hijacker)
 		if ok {
@@ -349,11 +368,11 @@ func TestHTTPSRPCutMidReply(t *testing.T) {
 	}
 	cli := &httpsRPC{base: "http://" + addr + "/v1/rpc", token: "tok", hc: &http.Client{}}
 	err = cli.Invoke(context.Background(), "/wackypub.agent.v1.AgentService/ListAgents", &agentv1.ListAgentsRequest{}, &agentv1.ListAgentsResponse{})
-	if err == nil {
-		t.Fatal("a cut reply must error")
+	if err == nil || status.Code(err) != codes.Unavailable {
+		t.Fatalf("a cut reply must be Unavailable, got %v", err)
 	}
-	if calls != 1 {
-		t.Fatalf("client retried: %d calls", calls)
+	if calls.Load() != 1 {
+		t.Fatalf("client retried: %d calls", calls.Load())
 	}
 }
 
@@ -372,6 +391,64 @@ func TestHTTPSRPCClientCancel(t *testing.T) {
 	cli := &httpsRPC{base: "http://" + addr + "/v1/rpc", token: "tok", hc: &http.Client{}}
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
+	err = cli.Invoke(ctx, "/wackypub.agent.v1.AgentService/ListAgents", &agentv1.ListAgentsRequest{}, &agentv1.ListAgentsResponse{})
+	if status.Code(err) != codes.DeadlineExceeded {
+		t.Fatalf("timeout must surface as DeadlineExceeded, got %v", err)
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server never saw the cancel")
+	}
+}
+
+func TestHTTPSRPCIdleLimit(t *testing.T) {
+	old := rpcIdleLimit
+	rpcIdleLimit = 300 * time.Millisecond
+	t.Cleanup(func() { rpcIdleLimit = old })
+	addr := freeAddr(t)
+	l, err := listenWS(addr, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	l.rpc = func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops, token string) {
+		fm := &sync.Mutex{}
+		_ = writeRPCFrame(w, fm, rpcFrameHeartbeat, nil)
+		<-r.Context().Done()
+	}
+	cli := &httpsRPC{base: "http://" + addr + "/v1/rpc", token: "tok", hc: &http.Client{}}
+	ictx, icancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer icancel()
+	err = cli.Invoke(ictx, "/wackypub.agent.v1.AgentService/ListAgents", &agentv1.ListAgentsRequest{}, &agentv1.ListAgentsResponse{})
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("idle limit must be Unavailable, got %v", err)
+	}
+}
+
+func TestHTTPSRPCCancelAfterHeartbeat(t *testing.T) {
+	addr := freeAddr(t)
+	l, err := listenWS(addr, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	cancelled := make(chan struct{})
+	l.rpc = func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops, token string) {
+		fm := &sync.Mutex{}
+		_ = writeRPCFrame(w, fm, rpcFrameHeartbeat, nil)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-r.Context().Done()
+		close(cancelled)
+	}
+	cli := &httpsRPC{base: "http://" + addr + "/v1/rpc", token: "tok", hc: &http.Client{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		cancel()
+	}()
 	err = cli.Invoke(ctx, "/wackypub.agent.v1.AgentService/ListAgents", &agentv1.ListAgentsRequest{}, &agentv1.ListAgentsResponse{})
 	if status.Code(err) != codes.Canceled {
 		t.Fatalf("cancel must surface as Canceled, got %v", err)
