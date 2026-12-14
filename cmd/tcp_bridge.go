@@ -127,16 +127,7 @@ func runTcpBridge(cmd *cobra.Command, args []string) error {
 		if ru.Scheme == "http" && !insecureOK && !isLoopbackHost(ru.Hostname()) {
 			return fmt.Errorf("refusing http:// to %s: use https:// or --allow-insecure-plaintext", ru.Hostname())
 		}
-		return serveStdioBridge(&httpsRPC{base: ru.String(), token: token, hc: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-			Transport: &http.Transport{Proxy: func(r *http.Request) (*url.URL, error) {
-				if r.URL.Scheme == "http" {
-					return nil, nil
-				}
-				if p := os.Getenv("HTTPS_PROXY"); p != "" {
-					return url.Parse(p)
-				}
-				return nil, nil
-			}}}})
+		return serveStdioBridge(&httpsRPC{base: ru.String(), token: token, hc: rpcHTTPClient()})
 	}
 	if u, isWS, err := parseWSRemote(remote); isWS {
 		if err != nil {
@@ -445,4 +436,30 @@ func parseRPCRemote(remote string) (*url.URL, bool, error) {
 		return nil, true, fmt.Errorf("an https:// remote must name the /v1/rpc path")
 	}
 	return u, true, nil
+}
+
+// rpcHTTPClient is the client for an https:// remote. It keeps the default transport's
+// settings (HTTP/2, dial and TLS handshake timeouts, idle-connection limits), follows no
+// redirect, and sends https:// requests through HTTPS_PROXY or https_proxy when one is set.
+// Unlike http.ProxyFromEnvironment it also proxies loopback hosts, and it ignores NO_PROXY.
+func rpcHTTPClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = rpcProxy
+	return &http.Client{
+		Transport:     tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// rpcProxy picks the proxy for one request of the https:// remote.
+func rpcProxy(r *http.Request) (*url.URL, error) {
+	if r.URL.Scheme != "https" {
+		return nil, nil
+	}
+	for _, name := range []string{"HTTPS_PROXY", "https_proxy"} {
+		if p := os.Getenv(name); p != "" {
+			return url.Parse(p)
+		}
+	}
+	return nil, nil
 }
