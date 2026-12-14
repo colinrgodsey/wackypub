@@ -1,0 +1,194 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+)
+
+// rpcIdleLimit is how long the client waits for any frame before giving up.
+const rpcIdleLimit = 60 * time.Second
+
+// httpsRPC implements grpc.ClientConnInterface over plain HTTPS requests.
+type httpsRPC struct {
+	base  string
+	token string
+	hc    *http.Client
+}
+
+func (c *httpsRPC) Invoke(ctx context.Context, method string, args, reply any, _ ...grpc.CallOption) error {
+	body, err := payloadOf(args)
+	if err != nil {
+		return err
+	}
+	resp, err := c.do(ctx, method, body)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return status.Error(codes.Unauthenticated, "unauthorized")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return status.Errorf(codes.Unavailable, "rpc status %d", resp.StatusCode)
+	}
+	return readRPCFrames(resp.Body, reply)
+}
+
+func (c *httpsRPC) NewStream(ctx context.Context, desc *grpc.StreamDesc, method string, _ ...grpc.CallOption) (grpc.ClientStream, error) {
+	return &httpsStream{conn: c, ctx: ctx, method: method}, nil
+}
+
+func (c *httpsRPC) do(ctx context.Context, method string, body []byte) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/"+strings.TrimPrefix(method, "/"), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/grpc")
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if md, ok := metadata.FromOutgoingContext(ctx); ok {
+		if v := md.Get("wackypub-bridge-hops"); len(v) > 0 {
+			req.Header.Set("wackypub-bridge-hops", v[0])
+		}
+	}
+	return c.hc.Do(req)
+}
+
+// httpsStream buffers sends until the first receive, then streams the reply.
+type httpsStream struct {
+	conn    *httpsRPC
+	ctx     context.Context
+	method  string
+	sent    bool
+	payload []byte
+	body    io.ReadCloser
+}
+
+func (s *httpsStream) SendMsg(m any) error {
+	b, err := payloadOf(m)
+	if err != nil {
+		return err
+	}
+	s.payload = append(s.payload, b...)
+	return nil
+}
+
+func (s *httpsStream) RecvMsg(m any) error {
+	if !s.sent {
+		s.sent = true
+		resp, err := s.conn.do(s.ctx, s.method, s.payload)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			_ = resp.Body.Close()
+			return status.Error(codes.Unauthenticated, "unauthorized")
+		}
+		if resp.StatusCode != http.StatusOK {
+			_ = resp.Body.Close()
+			return status.Errorf(codes.Unavailable, "rpc status %d", resp.StatusCode)
+		}
+		s.body = resp.Body
+	}
+	return readRPCFrame(s.body, m)
+}
+
+func (s *httpsStream) Header() (metadata.MD, error) { return nil, nil }
+func (s *httpsStream) Trailer() metadata.MD         { return nil }
+func (s *httpsStream) CloseSend() error             { return nil }
+func (s *httpsStream) Context() context.Context     { return s.ctx }
+
+// readRPCFrames consumes a unary reply: message frames then exactly one final status.
+func readRPCFrames(r io.Reader, reply any) error {
+	for {
+		typ, data, err := nextRPCFrame(r)
+		if err != nil {
+			return err
+		}
+		switch typ {
+		case rpcFrameMessage:
+			if err := unmarshalInto(data, reply); err != nil {
+				return err
+			}
+		case rpcFrameStatus:
+			var st rpcstatus.Status
+			if err := proto.Unmarshal(data, &st); err != nil {
+				return err
+			}
+			if st.Code != 0 {
+				return status.Error(codes.Code(st.Code), st.Message)
+			}
+			return nil
+		}
+	}
+}
+
+// readRPCFrame reads one frame for a streaming reply.
+func readRPCFrame(r io.Reader, m any) error {
+	typ, data, err := nextRPCFrame(r)
+	if err != nil {
+		return err
+	}
+	switch typ {
+	case rpcFrameMessage:
+		return unmarshalInto(data, m)
+	case rpcFrameStatus:
+		var st rpcstatus.Status
+		if err := proto.Unmarshal(data, &st); err != nil {
+			return err
+		}
+		if st.Code != 0 {
+			return status.Error(codes.Code(st.Code), st.Message)
+		}
+		return io.EOF
+	}
+	return readRPCFrame(r, m)
+}
+
+// nextRPCFrame reads one type+length+data frame, ignoring heartbeats.
+func nextRPCFrame(r io.Reader) (byte, []byte, error) {
+	hdr := make([]byte, 5)
+	if _, err := io.ReadFull(r, hdr); err != nil {
+		if errors.Is(err, io.EOF) {
+			return 0, nil, status.Error(codes.Unavailable, "reply ended without a final status")
+		}
+		return 0, nil, err
+	}
+	length := binary.BigEndian.Uint32(hdr[1:5])
+	data := make([]byte, length)
+	if _, err := io.ReadFull(r, data); err != nil {
+		return 0, nil, err
+	}
+	return hdr[0], data, nil
+}
+
+// payloadOf returns the wire bytes of a message or an opaque raw payload.
+func payloadOf(v any) ([]byte, error) {
+	if r, ok := v.(*rawMsg); ok {
+		return r.b, nil
+	}
+	return proto.Marshal(v.(proto.Message))
+}
+
+// unmarshalInto decodes wire bytes into a message or an opaque raw payload.
+func unmarshalInto(data []byte, v any) error {
+	if r, ok := v.(*rawMsg); ok {
+		r.b = data
+		return nil
+	}
+	return proto.Unmarshal(data, v.(proto.Message))
+}

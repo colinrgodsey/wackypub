@@ -1,6 +1,10 @@
 package cmd
 
 import (
+	"net/url"
+
+	"net/http"
+
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -114,6 +118,18 @@ func runTcpBridge(cmd *cobra.Command, args []string) error {
 	token, err := tokenFor(tokenFile)
 	if err != nil {
 		return err
+	}
+	if ru, isRPC, err := parseRPCRemote(remote); isRPC {
+		if err != nil {
+			return err
+		}
+		if useTLS {
+			return fmt.Errorf("the --tls flags apply to host:port remotes only: https:// always verifies the certificate")
+		}
+		if ru.Scheme == "http" && !insecureOK && !isLoopbackHost(ru.Hostname()) {
+			return fmt.Errorf("refusing http:// to %s: use https:// or --allow-insecure-plaintext", ru.Hostname())
+		}
+		return serveStdioBridge(&httpsRPC{base: ru.String(), token: token, hc: &http.Client{}})
 	}
 	if u, isWS, err := parseWSRemote(remote); isWS {
 		if err != nil {
@@ -335,7 +351,7 @@ func clearWorkspaceDir(b []byte, fullMethod string) []byte {
 }
 
 // serveStdioBridge serves the stdio agent protocol, forwarding every RPC to conn.
-func serveStdioBridge(conn *grpc.ClientConn) error {
+func serveStdioBridge(conn grpc.ClientConnInterface) error {
 	handler := func(srv any, stream grpc.ServerStream) error {
 		fullMethod, ok := grpc.Method(stream.Context())
 		if !ok {
@@ -404,4 +420,22 @@ func hopsFromContext(ctx context.Context) string {
 		}
 	}
 	return os.Getenv("WACKYPUB_BRIDGE_HOPS")
+}
+
+// parseRPCRemote reports whether remote is the plain-HTTPS RPC face.
+func parseRPCRemote(remote string) (*url.URL, bool, error) {
+	if !strings.HasPrefix(remote, "https://") && !strings.HasPrefix(remote, "http://") {
+		return nil, false, nil
+	}
+	u, err := url.Parse(remote)
+	if err != nil {
+		return nil, true, err
+	}
+	if u.User != nil || u.RawQuery != "" {
+		return nil, true, fmt.Errorf("credentials or a query in the remote URL are not allowed")
+	}
+	if u.Path == "" || u.Path == "/" {
+		return nil, true, fmt.Errorf("an https:// remote must name the /v1/rpc path")
+	}
+	return u, true, nil
 }

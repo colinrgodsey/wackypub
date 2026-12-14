@@ -1,6 +1,19 @@
 package cmd
 
 import (
+	"google.golang.org/protobuf/reflect/protoregistry"
+	"strconv"
+
+	"google.golang.org/protobuf/reflect/protoreflect"
+
+	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
+	"io"
+	"net/http"
+
+	"google.golang.org/protobuf/proto"
+
+	"encoding/binary"
+
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -176,6 +189,40 @@ apply to --listen only.`,
 			}
 			defer wsLis.Close()
 			wsServer = grpc.NewServer(serverOpts...)
+			if wsLis != nil {
+				wsLis.rpc = func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops string) {
+					fmt.Fprintln(os.Stderr, "rpc fn "+meth+" hops="+hops)
+					defer func() {
+						if rec := recover(); rec != nil {
+							fmt.Fprintln(os.Stderr, "rpc panic: "+fmt.Sprint(rec))
+						}
+					}()
+					_, dok := wsRPCMethodDesc(meth)
+					if !dok {
+						writeRPCFrame(w, rpcFrameStatus, statusBytes(codes.NotFound, "no such method"))
+						return
+					}
+					md := metadata.MD{}
+					if hops != "" {
+						md.Set("wackypub-bridge-hops", hops)
+					}
+					ctx := metadata.NewIncomingContext(r.Context(), md)
+					if hops != "" {
+						if n, err := strconv.Atoi(hops); err == nil && n >= adkAgent.MaxBridgeHops {
+							writeRPCFrame(w, rpcFrameStatus, statusBytes(codes.FailedPrecondition, "bridge hop limit reached"))
+							return
+						}
+					}
+					out, rerr := router.HandleRPC(ctx, "/"+wsRPCService+"/"+meth, body)
+					if rerr != nil {
+						writeRPCFrame(w, rpcFrameStatus, statusBytes(grpc.Code(rerr), rerr.Error()))
+					} else {
+						writeRPCFrame(w, rpcFrameMessage, out)
+						writeRPCFrame(w, rpcFrameStatus, statusBytes(codes.OK, ""))
+					}
+				}
+			}
+
 		}
 		if tlsConf != nil {
 			serverOpts = append(serverOpts, grpc.Creds(credentials.NewTLS(tlsConf)))
@@ -376,4 +423,92 @@ func generateSelfSignedCert(listenAddr, writePath string) (tls.Certificate, erro
 func sha256Sum(b []byte) string {
 	sum := sha256.Sum256(b)
 	return fmt.Sprintf("%x", sum)
+}
+
+// rpcStream adapts one HTTPS request to the gRPC server stream contract.
+type rpcStream struct {
+	ctx  context.Context
+	w    http.ResponseWriter
+	body []byte
+	recv bool
+}
+
+func (s *rpcStream) Context() context.Context     { return s.ctx }
+func (s *rpcStream) SetHeader(metadata.MD) error  { return nil }
+func (s *rpcStream) SendHeader(metadata.MD) error { return nil }
+func (s *rpcStream) SetTrailer(metadata.MD)       {}
+func (s *rpcStream) SendMsg(m any) error {
+	b, err := proto.Marshal(m.(proto.Message))
+	if err != nil {
+		return err
+	}
+	return writeRPCFrame(s.w, rpcFrameMessage, b)
+}
+func (s *rpcStream) RecvMsg(m any) error {
+	if s.recv {
+		return io.EOF
+	}
+	s.recv = true
+	return proto.Unmarshal(s.body, m.(proto.Message))
+}
+
+// finish writes the single final status frame.
+func (s *rpcStream) finish(err error) {
+	code := codes.OK
+	msg := ""
+	if err != nil {
+		code = grpc.Code(err)
+		msg = err.Error()
+	}
+	st := &rpcstatus.Status{Code: int32(code), Message: msg}
+	b, _ := proto.Marshal(st)
+	_ = writeRPCFrame(s.w, rpcFrameStatus, b)
+}
+
+// writeRPCFrame writes one type+length+data frame and flushes.
+func writeRPCFrame(w http.ResponseWriter, typ byte, data []byte) error {
+	hdr := []byte{typ, 0, 0, 0, 0}
+	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(data)))
+	_, werr := w.Write(append(hdr, data...))
+	if werr != nil {
+		return werr
+	}
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	return nil
+}
+
+// pipeListener hands one conn to grpc.Server.Serve.
+type pipeListener struct{ c net.Conn }
+
+func (l *pipeListener) Accept() (net.Conn, error) { return l.c, nil }
+func (l *pipeListener) Close() error              { return nil }
+func (l *pipeListener) Addr() net.Addr            { return nil }
+
+// statusBytes serializes a google.rpc.Status.
+func statusBytes(code codes.Code, msg string) []byte {
+	b, _ := proto.Marshal(&rpcstatus.Status{Code: int32(code), Message: msg})
+	return b
+}
+
+// wsRPCMethodDesc finds the method descriptor by name.
+func wsRPCMethodDesc(meth string) (protoreflect.MethodDescriptor, bool) {
+	var found protoreflect.MethodDescriptor
+	protoregistry.GlobalFiles.RangeFiles(func(fd protoreflect.FileDescriptor) bool {
+		for i := 0; i < fd.Services().Len(); i++ {
+			sd := fd.Services().Get(i)
+			if string(sd.FullName()) != wsRPCService {
+				continue
+			}
+			for j := 0; j < sd.Methods().Len(); j++ {
+				if string(sd.Methods().Get(j).Name()) == meth {
+					found = sd.Methods().Get(j)
+					return false
+				}
+			}
+		}
+		return true
+	})
+	return found, found != nil
 }
