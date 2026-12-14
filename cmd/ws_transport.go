@@ -316,8 +316,6 @@ const (
 // rpcHandler serves POST /v1/rpc/<service>/<method> with the raw request body and
 // a streamed reply. token is checked before anything else runs.
 func (l *wsListener) rpcHandler(w http.ResponseWriter, r *http.Request, token string) {
-	fmt.Fprintln(os.Stderr, "rpc enter "+r.URL.Path)
-	fmt.Fprintln(os.Stderr, "rpc auth hdr="+r.Header.Get("Authorization")+" tok="+token)
 	if !bearerMatches(r.Header.Get("Authorization"), token) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -352,6 +350,8 @@ func (l *wsListener) rpcHandler(w http.ResponseWriter, r *http.Request, token st
 		http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
 		return
 	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store, no-transform")
 	if l.rpc == nil {
 		http.Error(w, "no rpc server", http.StatusServiceUnavailable)
 		return

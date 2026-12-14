@@ -191,38 +191,31 @@ apply to --listen only.`,
 			wsServer = grpc.NewServer(serverOpts...)
 			if wsLis != nil {
 				wsLis.rpc = func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops string) {
-					fmt.Fprintln(os.Stderr, "rpc fn "+meth+" hops="+hops)
 					defer func() {
 						if rec := recover(); rec != nil {
 							fmt.Fprintln(os.Stderr, "rpc panic: "+fmt.Sprint(rec))
 						}
 					}()
-					_, dok := wsRPCMethodDesc(meth)
-					if !dok {
-						writeRPCFrame(w, rpcFrameStatus, statusBytes(codes.NotFound, "no such method"))
+					st := &rpcStream{ctx: nil, w: w, mu: &sync.Mutex{}}
+					if _, dok := wsRPCMethodDesc(meth); !dok {
+						writeRPCFrame(w, st.mu, rpcFrameStatus, statusBytes(codes.NotFound, "no such method"))
 						return
 					}
 					md := metadata.MD{}
 					if hops != "" {
 						md.Set("wackypub-bridge-hops", hops)
-					}
-					ctx := metadata.NewIncomingContext(r.Context(), md)
-					if hops != "" {
 						if n, err := strconv.Atoi(hops); err == nil && n >= adkAgent.MaxBridgeHops {
-							writeRPCFrame(w, rpcFrameStatus, statusBytes(codes.FailedPrecondition, "bridge hop limit reached"))
+							writeRPCFrame(w, st.mu, rpcFrameStatus, statusBytes(codes.FailedPrecondition, "bridge hop limit reached"))
 							return
 						}
 					}
-					out, rerr := router.HandleRPC(ctx, "/"+wsRPCService+"/"+meth, body)
-					if rerr != nil {
-						writeRPCFrame(w, rpcFrameStatus, statusBytes(grpc.Code(rerr), rerr.Error()))
-					} else {
-						writeRPCFrame(w, rpcFrameMessage, out)
-						writeRPCFrame(w, rpcFrameStatus, statusBytes(codes.OK, ""))
-					}
+					ctx := metadata.NewIncomingContext(r.Context(), md)
+					stop := startRPCHeartbeat(w, st.mu)
+					err := router.Dispatch(ctx, "/"+wsRPCService+"/"+meth, st)
+					stop()
+					st.finish(err)
 				}
 			}
-
 		}
 		if tlsConf != nil {
 			serverOpts = append(serverOpts, grpc.Creds(credentials.NewTLS(tlsConf)))
@@ -427,6 +420,7 @@ func sha256Sum(b []byte) string {
 
 // rpcStream adapts one HTTPS request to the gRPC server stream contract.
 type rpcStream struct {
+	mu   *sync.Mutex
 	ctx  context.Context
 	w    http.ResponseWriter
 	body []byte
@@ -442,7 +436,7 @@ func (s *rpcStream) SendMsg(m any) error {
 	if err != nil {
 		return err
 	}
-	return writeRPCFrame(s.w, rpcFrameMessage, b)
+	return writeRPCFrame(s.w, s.mu, rpcFrameMessage, b)
 }
 func (s *rpcStream) RecvMsg(m any) error {
 	if s.recv {
@@ -462,11 +456,13 @@ func (s *rpcStream) finish(err error) {
 	}
 	st := &rpcstatus.Status{Code: int32(code), Message: msg}
 	b, _ := proto.Marshal(st)
-	_ = writeRPCFrame(s.w, rpcFrameStatus, b)
+	_ = writeRPCFrame(s.w, s.mu, rpcFrameStatus, b)
 }
 
 // writeRPCFrame writes one type+length+data frame and flushes.
-func writeRPCFrame(w http.ResponseWriter, typ byte, data []byte) error {
+func writeRPCFrame(w http.ResponseWriter, mu *sync.Mutex, typ byte, data []byte) error {
+	mu.Lock()
+	defer mu.Unlock()
 	hdr := []byte{typ, 0, 0, 0, 0}
 	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(data)))
 	_, werr := w.Write(append(hdr, data...))
@@ -478,13 +474,6 @@ func writeRPCFrame(w http.ResponseWriter, typ byte, data []byte) error {
 	}
 	return nil
 }
-
-// pipeListener hands one conn to grpc.Server.Serve.
-type pipeListener struct{ c net.Conn }
-
-func (l *pipeListener) Accept() (net.Conn, error) { return l.c, nil }
-func (l *pipeListener) Close() error              { return nil }
-func (l *pipeListener) Addr() net.Addr            { return nil }
 
 // statusBytes serializes a google.rpc.Status.
 func statusBytes(code codes.Code, msg string) []byte {
@@ -512,3 +501,25 @@ func wsRPCMethodDesc(meth string) (protoreflect.MethodDescriptor, bool) {
 	})
 	return found, found != nil
 }
+
+// startRPCHeartbeat writes a heartbeat at once then every interval until stopped.
+func startRPCHeartbeat(w http.ResponseWriter, mu *sync.Mutex) func() {
+	done := make(chan struct{})
+	go func() {
+		writeRPCFrame(w, mu, rpcFrameHeartbeat, nil)
+		tk := time.NewTicker(wsHeartbeatEvery)
+		defer tk.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tk.C:
+				writeRPCFrame(w, mu, rpcFrameHeartbeat, nil)
+			}
+		}
+	}()
+	return func() { close(done) }
+}
+
+// wsHeartbeatEvery is the heartbeat interval on the RPC face.
+var wsHeartbeatEvery = 15 * time.Second

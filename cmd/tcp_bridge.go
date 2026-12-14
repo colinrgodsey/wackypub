@@ -129,7 +129,7 @@ func runTcpBridge(cmd *cobra.Command, args []string) error {
 		if ru.Scheme == "http" && !insecureOK && !isLoopbackHost(ru.Hostname()) {
 			return fmt.Errorf("refusing http:// to %s: use https:// or --allow-insecure-plaintext", ru.Hostname())
 		}
-		return serveStdioBridge(&httpsRPC{base: ru.String(), token: token, hc: &http.Client{}})
+		return serveStdioBridge(&httpsRPC{base: ru.String(), token: token, hc: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}})
 	}
 	if u, isWS, err := parseWSRemote(remote); isWS {
 		if err != nil {

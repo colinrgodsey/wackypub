@@ -2,14 +2,10 @@ package agent
 
 import (
 	"context"
-
-	"google.golang.org/grpc/metadata"
-
-	"google.golang.org/protobuf/proto"
+	"io"
 
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -165,6 +161,13 @@ func (s *RoutingServer) StreamHandler(srv any, stream grpc.ServerStream) (err er
 	}()
 
 	return s.dispatch(stream.Context(), fullMethod, stream)
+}
+
+// Dispatch runs one RPC for fullMethod over stream.
+
+// Dispatch is the exported entry point for non-gRPC transports.
+func (s *RoutingServer) Dispatch(ctx context.Context, fullMethod string, stream grpc.ServerStream) error {
+	return s.dispatch(ctx, fullMethod, stream)
 }
 
 // dispatch runs one RPC for fullMethod over stream.
@@ -394,34 +397,4 @@ func (s *RoutingServer) dispatch(ctx context.Context, fullMethod string, stream 
 		return status.Errorf(codes.Internal, "method %q returned non-error in second position", methodName)
 	}
 	return stream.SendMsg(results[0].Interface())
-}
-
-// HandleRPC runs one RPC from raw request bytes without a gRPC stream.
-func (s *RoutingServer) HandleRPC(ctx context.Context, fullMethod string, req []byte) ([]byte, error) {
-	st := &rawStream{ctx: ctx, body: req}
-	if err := s.dispatch(ctx, fullMethod, st); err != nil {
-		return nil, err
-	}
-	return st.out, nil
-}
-
-// rawStream is an in-memory grpc.ServerStream over raw bytes.
-type rawStream struct {
-	ctx  context.Context
-	body []byte
-	recv bool
-	out  []byte
-}
-
-func (r *rawStream) Context() context.Context     { return r.ctx }
-func (r *rawStream) SetHeader(metadata.MD) error  { return nil }
-func (r *rawStream) SendHeader(metadata.MD) error { return nil }
-func (r *rawStream) SetTrailer(metadata.MD)       {}
-func (r *rawStream) SendMsg(m any) error          { r.out, _ = proto.Marshal(m.(proto.Message)); return nil }
-func (r *rawStream) RecvMsg(m any) error {
-	if r.recv {
-		return io.EOF
-	}
-	r.recv = true
-	return proto.Unmarshal(r.body, m.(proto.Message))
 }

@@ -44,7 +44,7 @@ func (c *httpsRPC) Invoke(ctx context.Context, method string, args, reply any, _
 	if resp.StatusCode != http.StatusOK {
 		return status.Errorf(codes.Unavailable, "rpc status %d", resp.StatusCode)
 	}
-	return readRPCFrames(resp.Body, reply)
+	return readRPCFrames(&idleReader{r: resp.Body}, reply)
 }
 
 func (c *httpsRPC) NewStream(ctx context.Context, desc *grpc.StreamDesc, method string, _ ...grpc.CallOption) (grpc.ClientStream, error) {
@@ -79,6 +79,9 @@ type httpsStream struct {
 }
 
 func (s *httpsStream) SendMsg(m any) error {
+	if s.sent {
+		return status.Error(codes.Unimplemented, "client streaming is not supported on the RPC face")
+	}
 	b, err := payloadOf(m)
 	if err != nil {
 		return err
@@ -102,7 +105,7 @@ func (s *httpsStream) RecvMsg(m any) error {
 			_ = resp.Body.Close()
 			return status.Errorf(codes.Unavailable, "rpc status %d", resp.StatusCode)
 		}
-		s.body = resp.Body
+		s.body = &idleReader{r: resp.Body}
 	}
 	return readRPCFrame(s.body, m)
 }
@@ -161,6 +164,9 @@ func readRPCFrame(r io.Reader, m any) error {
 
 // nextRPCFrame reads one type+length+data frame, ignoring heartbeats.
 func nextRPCFrame(r io.Reader) (byte, []byte, error) {
+	if dl, ok := r.(interface{ SetReadDeadline(time.Time) }); ok {
+		_ = dl
+	}
 	hdr := make([]byte, 5)
 	if _, err := io.ReadFull(r, hdr); err != nil {
 		if errors.Is(err, io.EOF) {
@@ -169,6 +175,9 @@ func nextRPCFrame(r io.Reader) (byte, []byte, error) {
 		return 0, nil, err
 	}
 	length := binary.BigEndian.Uint32(hdr[1:5])
+	if length > maxRPCBody {
+		return 0, nil, status.Error(codes.ResourceExhausted, "frame too large")
+	}
 	data := make([]byte, length)
 	if _, err := io.ReadFull(r, data); err != nil {
 		return 0, nil, err
@@ -191,4 +200,28 @@ func unmarshalInto(data []byte, v any) error {
 		return nil
 	}
 	return proto.Unmarshal(data, v.(proto.Message))
+}
+
+// idleReader gives up when no byte arrives for rpcIdleLimit.
+type idleReader struct {
+	r     io.Reader
+	timer *time.Timer
+}
+
+func (i *idleReader) Read(p []byte) (int, error) {
+	if i.timer != nil {
+		i.timer.Stop()
+	}
+	n, err := i.r.Read(p)
+	if err == nil && n > 0 {
+		i.timer = time.AfterFunc(rpcIdleLimit, func() { _ = i.r.(interface{ Close() error }).Close() })
+	}
+	return n, err
+}
+
+func (i *idleReader) Close() error {
+	if c, ok := i.r.(io.Closer); ok {
+		return c.Close()
+	}
+	return nil
 }
