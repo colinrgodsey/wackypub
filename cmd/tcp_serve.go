@@ -190,27 +190,32 @@ apply to --listen only.`,
 			defer wsLis.Close()
 			wsServer = grpc.NewServer(serverOpts...)
 			if wsLis != nil {
-				wsLis.rpc = func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops string) {
+				wsLis.rpc = func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops string, token string) {
 					defer func() {
 						if rec := recover(); rec != nil {
 							fmt.Fprintln(os.Stderr, "rpc panic: "+fmt.Sprint(rec))
 						}
 					}()
-					st := &rpcStream{ctx: nil, w: w, mu: &sync.Mutex{}}
+					mu := &sync.Mutex{}
 					if _, dok := wsRPCMethodDesc(meth); !dok {
-						writeRPCFrame(w, st.mu, rpcFrameStatus, statusBytes(codes.NotFound, "no such method"))
+						writeRPCFrame(w, mu, rpcFrameStatus, statusBytes(codes.NotFound, "no such method"))
 						return
 					}
 					md := metadata.MD{}
 					if hops != "" {
 						md.Set("wackypub-bridge-hops", hops)
 						if n, err := strconv.Atoi(hops); err == nil && n >= adkAgent.MaxBridgeHops {
-							writeRPCFrame(w, st.mu, rpcFrameStatus, statusBytes(codes.FailedPrecondition, "bridge hop limit reached"))
+							writeRPCFrame(w, mu, rpcFrameStatus, statusBytes(codes.FailedPrecondition, "bridge hop limit reached"))
 							return
 						}
 					}
 					ctx := metadata.NewIncomingContext(r.Context(), md)
-					stop := startRPCHeartbeat(w, st.mu)
+					st := &rpcStream{ctx: ctx, w: w, mu: mu, body: body}
+					if !bearerMatches(r.Header.Get("Authorization"), token) {
+						writeRPCFrame(w, st.mu, rpcFrameStatus, statusBytes(codes.Unauthenticated, "unauthorized"))
+						return
+					}
+					stop := startRPCHeartbeat(w, mu)
 					err := router.Dispatch(ctx, "/"+wsRPCService+"/"+meth, st)
 					stop()
 					st.finish(err)
@@ -505,7 +510,9 @@ func wsRPCMethodDesc(meth string) (protoreflect.MethodDescriptor, bool) {
 // startRPCHeartbeat writes a heartbeat at once then every interval until stopped.
 func startRPCHeartbeat(w http.ResponseWriter, mu *sync.Mutex) func() {
 	done := make(chan struct{})
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		writeRPCFrame(w, mu, rpcFrameHeartbeat, nil)
 		tk := time.NewTicker(wsHeartbeatEvery)
 		defer tk.Stop()
@@ -518,7 +525,7 @@ func startRPCHeartbeat(w http.ResponseWriter, mu *sync.Mutex) func() {
 			}
 		}
 	}()
-	return func() { close(done) }
+	return func() { close(done); <-stopped }
 }
 
 // wsHeartbeatEvery is the heartbeat interval on the RPC face.

@@ -163,9 +163,7 @@ func (s *RoutingServer) StreamHandler(srv any, stream grpc.ServerStream) (err er
 	return s.dispatch(stream.Context(), fullMethod, stream)
 }
 
-// Dispatch runs one RPC for fullMethod over stream.
-
-// Dispatch is the exported entry point for non-gRPC transports.
+// Dispatch runs one RPC for fullMethod over stream; the exported entry point for non-gRPC transports.
 func (s *RoutingServer) Dispatch(ctx context.Context, fullMethod string, stream grpc.ServerStream) error {
 	return s.dispatch(ctx, fullMethod, stream)
 }

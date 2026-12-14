@@ -166,7 +166,7 @@ func (c *wsConn) SetDeadline(t time.Time) error {
 // wsListener is a net.Listener whose connections arrive as authenticated WebSocket upgrades.
 type wsListener struct {
 	// rpc serves one RPC per HTTPS request; set once the gRPC server exists.
-	rpc   func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops string)
+	rpc   func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops string, token string)
 	tcp   net.Listener
 	http  *http.Server
 	conns chan net.Conn
@@ -356,7 +356,7 @@ func (l *wsListener) rpcHandler(w http.ResponseWriter, r *http.Request, token st
 		http.Error(w, "no rpc server", http.StatusServiceUnavailable)
 		return
 	}
-	l.rpc(w, r, meth, body, r.Header.Get("wackypub-bridge-hops"))
+	l.rpc(w, r, meth, body, r.Header.Get("wackypub-bridge-hops"), token)
 }
 
 // wsRPCMethodKnown reports whether meth is a method of the registered service.

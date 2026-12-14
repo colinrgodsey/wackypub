@@ -35,6 +35,9 @@ func (c *httpsRPC) Invoke(ctx context.Context, method string, args, reply any, _
 	}
 	resp, err := c.do(ctx, method, body)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return status.Error(codes.Canceled, "cancelled")
+		}
 		return err
 	}
 	defer resp.Body.Close()
@@ -213,6 +216,9 @@ func (i *idleReader) Read(p []byte) (int, error) {
 		i.timer.Stop()
 	}
 	n, err := i.r.Read(p)
+	if err != nil && strings.Contains(err.Error(), "read on closed body") {
+		err = status.Error(codes.Unavailable, "no data for 60s")
+	}
 	if err == nil && n > 0 {
 		i.timer = time.AfterFunc(rpcIdleLimit, func() { _ = i.r.(interface{ Close() error }).Close() })
 	}
