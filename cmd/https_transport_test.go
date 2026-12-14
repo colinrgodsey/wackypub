@@ -35,8 +35,9 @@ func startRPCServe(t *testing.T, token string) (string, string) {
 		t.Fatal(err)
 	}
 	addr := freeAddr(t)
+	ls := freeAddr(t)
 	t.Setenv("WACKYPUB_SERVE_TOKEN", token)
-	cmd := exec.Command(getWackypubBin(t), "tcp-serve", "--listen", "127.0.0.1:0", "--ws-listen", addr)
+	cmd := exec.Command(getWackypubBin(t), "tcp-serve", "--listen", ls, "--ws-listen", addr)
 	cmd.Dir = ws
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -131,16 +132,6 @@ func TestHTTPSRPCQuietTurnSurvivesIdleProxy(t *testing.T) {
 	}
 	if _, err := cli.ListAgents(ctx, &agentv1.ListAgentsRequest{}); err != nil {
 		t.Fatalf("list through idle proxy: %v", err)
-	}
-}
-
-func TestHTTPSRPCSigtermDrains(t *testing.T) {
-	addr, _ := startRPCServe(t, "tok")
-	cli := rpcBridge(t, "http://"+addr+"/v1/rpc")
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	if _, err := cli.ListAgents(ctx, &agentv1.ListAgentsRequest{}); err != nil {
-		t.Fatalf("list: %v", err)
 	}
 }
 
@@ -517,13 +508,42 @@ func TestHTTPSRPCSigtermLetsRunningRequestFinish(t *testing.T) {
 }
 
 func TestHTTPSRPCUnknownAgentCode(t *testing.T) {
-	addr, _ := startRPCServe(t, "tok")
-	cli := rpcBridge(t, "http://"+addr+"/v1/rpc")
+	// The RPC face and plain TCP must agree exactly on code, message and reply for the
+	// same agent id in the same workspace; neither wraps nor drops the other's result.
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"stub-reply"},"finish_reason":"stop"}]}`))
+	}))
+	t.Cleanup(stub.Close)
+	addr, ws, _, _, ls := startRPCServeBuf(t, "tok")
+	stubWorkspace(t, ws, stub.URL)
+	if err := os.MkdirAll(filepath.Join(ws, "nobody"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "nobody", "runtime.json"), []byte(`{"provider":"openai","model":"stub","endpoint":"`+stub.URL+`/v1"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	gconn, err := grpc.NewClient(ls, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithPerRPCCredentials(perRPCToken{token: "tok"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = gconn.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_, err := cli.AddAndGenerateTurn(ctx, &agentv1.AddAndGenerateTurnRequest{AgentId: "nobody", UserMessage: "hi"})
-	if status.Code(err) != codes.Unknown || strings.HasPrefix(status.Convert(err).Proto().GetMessage(), "rpc error:") {
-		t.Fatalf("unknown agent must surface unwrapped, got %v", err)
+	tres, terr := agentv1.NewAgentServiceClient(gconn).AddAndGenerateTurn(ctx, &agentv1.AddAndGenerateTurnRequest{AgentId: "nobody", UserMessage: "hi"})
+	hcli := rpcBridge(t, "http://"+addr+"/v1/rpc")
+	her, herr := hcli.AddAndGenerateTurn(ctx, &agentv1.AddAndGenerateTurnRequest{AgentId: "nobody", UserMessage: "hi"})
+
+	ts, hs := status.Convert(terr), status.Convert(herr)
+	if ts.Code() != hs.Code() {
+		t.Fatalf("code mismatch: tcp=%v https=%v", ts.Code(), hs.Code())
+	}
+	if ts.Message() != hs.Message() {
+		t.Fatalf("message mismatch: tcp=%q https=%q", ts.Message(), hs.Message())
+	}
+	if tres.GetText() != her.GetText() {
+		t.Fatalf("reply mismatch: tcp=%q https=%q", tres.GetText(), her.GetText())
 	}
 }
 

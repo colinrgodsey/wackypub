@@ -252,10 +252,15 @@ apply to --listen only.`,
 			var drain sync.WaitGroup
 			if wsServer != nil {
 				sctx, scancel := context.WithTimeout(context.Background(), 30*time.Second)
+				// Shutdown first: GracefulStop closes wsLis, and Close would cut the HTTPS
+				// requests that Shutdown is waiting for. Upgraded WebSockets are not HTTP
+				// handlers any more, so Shutdown does not wait for them; GracefulStop does.
 				drain.Add(1)
-				go func() { defer drain.Done(); _ = wsLis.Shutdown(sctx) }()
-				drain.Add(1)
-				go func() { defer drain.Done(); wsServer.GracefulStop() }()
+				go func() {
+					defer drain.Done()
+					_ = wsLis.Shutdown(sctx)
+					wsServer.GracefulStop()
+				}()
 				defer scancel()
 			}
 			grpcServer.GracefulStop()
@@ -522,7 +527,9 @@ func startRPCHeartbeat(w http.ResponseWriter, mu *sync.Mutex) func() {
 			}
 		}
 	}()
-	return func() { close(done); <-stopped }
+	var once sync.Once
+	// Safe to call more than once: the handler stops it before the final status and again on the way out.
+	return func() { once.Do(func() { close(done) }); <-stopped }
 }
 
 // wsHeartbeatEvery is the heartbeat interval on the RPC face.

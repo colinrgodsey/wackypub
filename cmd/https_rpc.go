@@ -173,13 +173,24 @@ func readRPCFrame(r io.Reader, m any) error {
 		if err != nil {
 			return mapRPCError(err)
 		}
-		if typ == rpcFrameHeartbeat {
+		switch typ {
+		case rpcFrameHeartbeat:
 			continue
-		}
-		if typ != rpcFrameMessage {
+		case rpcFrameMessage:
+			return unmarshalInto(data, m)
+		case rpcFrameStatus:
+			// The final status ends the stream: OK is a clean end, anything else is the error.
+			var st rpcstatus.Status
+			if err := proto.Unmarshal(data, &st); err != nil {
+				return status.Error(codes.Internal, "malformed final status")
+			}
+			if st.Code != 0 {
+				return status.Error(codes.Code(st.Code), st.Message)
+			}
+			return io.EOF
+		default:
 			return status.Error(codes.Internal, "unexpected frame type")
 		}
-		return unmarshalInto(data, m)
 	}
 }
 
