@@ -127,6 +127,27 @@ func TestStripSignatures(t *testing.T) {
 			t.Errorf("expected the remaining part to be the final answer: %+v", got.Parts[0])
 		}
 	})
+
+	t.Run("signed tool call: kept, signature stripped", func(t *testing.T) {
+		c := &genai.Content{
+			Role: "model",
+			Parts: []*genai.Part{
+				{Text: "running the check now"},
+				{FunctionCall: &genai.FunctionCall{Name: "run_command", Args: map[string]any{"command": "ls"}},
+					ThoughtSignature: []byte("opaque-gemini-blob")},
+			},
+		}
+		got := StripSignatures(c)
+		if len(got.Parts) != 2 {
+			t.Fatalf("expected the signed tool call to be kept, got %d parts: %+v", len(got.Parts), got.Parts)
+		}
+		if got.Parts[1].FunctionCall == nil || got.Parts[1].FunctionCall.Name != "run_command" {
+			t.Fatalf("expected the tool call to survive the strip, got %+v", got.Parts[1])
+		}
+		if len(got.Parts[1].ThoughtSignature) != 0 {
+			t.Errorf("expected ThoughtSignature stripped from the tool call, got %v", got.Parts[1].ThoughtSignature)
+		}
+	})
 }
 
 func TestStripSessionSignatures(t *testing.T) {
