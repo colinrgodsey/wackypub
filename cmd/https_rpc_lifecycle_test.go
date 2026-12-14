@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -137,7 +138,7 @@ func TestHTTPSRPCSigtermDrains(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"stub-reply"},"finish_reason":"stop"}]}`))
 	}))
 	t.Cleanup(stub.Close)
-	addr, ws, cmd, _, _ := startRPCServeBuf(t, "tok")
+	addr, ws, cmd, buf, _ := startRPCServeBuf(t, "tok")
 	stubWorkspace(t, ws, stub.URL)
 	cli := rpcBridge(t, "http://"+addr+"/v1/rpc")
 	done := make(chan string, 1)
@@ -150,21 +151,24 @@ func TestHTTPSRPCSigtermDrains(t *testing.T) {
 		done <- resp.GetText()
 	}()
 	time.Sleep(300 * time.Millisecond)
-	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("signal: %v", err)
 	}
 	select {
 	case got := <-done:
 		if !strings.Contains(got, "stub-reply") {
-			t.Fatalf("prompt did not complete with the stub reply: %q", got)
+			t.Fatalf("prompt did not complete with the stub reply: %q stderr=%s", got, buf.String())
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("prompt never completed after SIGTERM")
 	}
-	wc := make(chan error, 1)
-	go func() { _, err := cmd.Process.Wait(); wc <- err }()
+	wc := make(chan *os.ProcessState, 1)
+	go func() { ps, _ := cmd.Process.Wait(); wc <- ps }()
 	select {
-	case <-wc:
+	case ps := <-wc:
+		if ps.ExitCode() != 0 {
+			t.Fatalf("tcp-serve exit code %d, want 0", ps.ExitCode())
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("tcp-serve did not exit after SIGTERM")
 	}

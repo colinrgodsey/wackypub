@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"context"
+	"encoding/pem"
 	"fmt"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/proto"
 	"io"
 	"net"
 	"net/http"
@@ -120,18 +122,171 @@ func TestHTTPSRPCHopGuard(t *testing.T) {
 	}
 }
 
-func TestHTTPSRPCQuietTurnSurvivesIdleProxy(t *testing.T) {
-	addr, _ := startRPCServe(t, "tok")
-	proxy := httptest.NewServer(httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: addr}))
-	t.Cleanup(proxy.Close)
-	cli := rpcBridge(t, "http://"+proxy.Listener.Addr().String()+"/v1/rpc")
+// setHeartbeat overrides the RPC-face heartbeat interval for one test.
+func setHeartbeat(t *testing.T, d time.Duration) {
+	old := wsHeartbeatEvery
+	wsHeartbeatEvery = d
+	t.Cleanup(func() { wsHeartbeatEvery = old })
+}
+
+// serverIdleCutter proxies to addr and drops the connection when the SERVER goes quiet
+// for idle, which is what an idle-cutting proxy does to a stream with no keep-alive.
+func serverIdleCutter(t *testing.T, addr string, idle time.Duration) string {
+	ls, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ls.Close() })
+	go func() {
+		for {
+			c, err := ls.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				up, err := net.Dial("tcp", addr)
+				if err != nil {
+					return
+				}
+				defer up.Close()
+				var mu sync.Mutex
+				last := time.Now()
+				touch := func() { mu.Lock(); last = time.Now(); mu.Unlock() }
+				go func() {
+					buf := make([]byte, 4096)
+					for {
+						n, err := c.Read(buf)
+						if err != nil {
+							return
+						}
+						touch()
+						if _, err := up.Write(buf[:n]); err != nil {
+							return
+						}
+					}
+				}()
+				go func() {
+					buf := make([]byte, 4096)
+					for {
+						n, err := up.Read(buf)
+						if err != nil {
+							return
+						}
+						touch()
+						if _, err := c.Write(buf[:n]); err != nil {
+							return
+						}
+					}
+				}()
+				for {
+					mu.Lock()
+					l := last
+					mu.Unlock()
+					if time.Since(l) > idle {
+						_ = c.Close()
+						_ = up.Close()
+						return
+					}
+					time.Sleep(idle / 4)
+				}
+			}()
+		}
+	}()
+	return ls.Addr().String()
+}
+
+func quietStub(t *testing.T) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(1500 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"stub-reply"},"finish_reason":"stop"}]}`))
+	}))
+}
+
+// quietRPC is an in-process RPC face: real startRPCHeartbeat, a 1.5 s quiet model, then
+// one message frame and an OK status, heartbeat stopped first exactly as tcp-serve does.
+func quietRPC(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops string, token string) {
+	var mu sync.Mutex
+	stop := startRPCHeartbeat(w, &mu)
+	time.Sleep(1500 * time.Millisecond)
+	stop()
+	resp, _ := proto.Marshal(&agentv1.AddAndGenerateTurnResponse{Text: "stub-reply"})
+	_ = writeRPCFrame(w, &mu, rpcFrameMessage, resp)
+	_ = writeRPCFrame(w, &mu, rpcFrameStatus, statusBytes(0, ""))
+}
+
+func quietTurn(t *testing.T, hb time.Duration) error {
+	t.Helper()
+	setHeartbeat(t, hb)
+	addr := freeAddr(t)
+	l, err := listenWS(addr, "tok", quietRPC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = l.http.Serve(l.tcp) }()
+	t.Cleanup(func() { _ = l.Close() })
+	cutter := serverIdleCutter(t, addr, 500*time.Millisecond)
+	cli := &httpsRPC{base: "http://" + cutter + "/v1/rpc", token: "tok", hc: rpcHTTPClient()}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if _, err := cli.ListAgents(ctx, &agentv1.ListAgentsRequest{}); err != nil {
-		t.Fatalf("list: %v", err)
+	var reply agentv1.AddAndGenerateTurnResponse
+	return cli.Invoke(ctx, "/wackypub.agent.v1.AgentService/AddAndGenerateTurn", &agentv1.AddAndGenerateTurnRequest{AgentId: "stub", UserMessage: "ping"}, &reply)
+}
+
+// With the heartbeat on, the idle-cutting proxy must not drop the quiet turn.
+func TestHTTPSRPCQuietTurnSurvivesIdleProxy(t *testing.T) {
+	err := quietTurn(t, 150*time.Millisecond)
+	if err != nil {
+		t.Fatalf("quiet turn lost through idle proxy: %v", err)
 	}
-	if _, err := cli.ListAgents(ctx, &agentv1.ListAgentsRequest{}); err != nil {
-		t.Fatalf("list through idle proxy: %v", err)
+}
+
+// With the heartbeat effectively off the same proxy must cut it.
+func TestHTTPSRPCQuietTurnDiesWithoutHeartbeat(t *testing.T) {
+	if err := quietTurn(t, time.Hour); err == nil {
+		t.Fatal("quiet turn survived with heartbeats off; the proxy never cut it")
+	}
+}
+
+// The RPC face must work behind an HTTP/2 TLS front.
+func TestHTTPSRPCHTTP2Front(t *testing.T) {
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"stub-reply"},"finish_reason":"stop"}]}`))
+	}))
+	t.Cleanup(stub.Close)
+	addr, ws, _, _, _ := startRPCServeBuf(t, "tok")
+	stubWorkspace(t, ws, stub.URL)
+	var sawH2 int32
+	front := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor == 2 {
+			atomic.StoreInt32(&sawH2, 1)
+		}
+		httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: addr}).ServeHTTP(w, r)
+	}))
+	front.EnableHTTP2 = true
+	front.StartTLS()
+	t.Cleanup(front.Close)
+	ca := filepath.Join(t.TempDir(), "front.pem")
+	raw := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: front.Certificate().Raw})
+	if err := os.WriteFile(ca, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSL_CERT_FILE", ca)
+	cli := rpcBridge(t, "https://"+front.Listener.Addr().String()+"/v1/rpc")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	resp, err := cli.AddAndGenerateTurn(ctx, &agentv1.AddAndGenerateTurnRequest{AgentId: "stub", UserMessage: "ping"})
+	if err != nil {
+		t.Fatalf("turn through HTTP/2 front: %v", err)
+	}
+	if !strings.Contains(resp.GetText(), "stub-reply") {
+		t.Fatalf("reply missing: %q", resp.GetText())
+	}
+	if atomic.LoadInt32(&sawH2) != 1 {
+		t.Fatal("the front never saw an HTTP/2 request")
 	}
 }
 
