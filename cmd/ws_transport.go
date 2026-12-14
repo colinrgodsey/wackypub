@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,7 +47,10 @@ type wsConn struct {
 	reader  io.Reader
 	writeMu sync.Mutex
 
-	lastPong  atomic.Int64
+	writeDeadline atomic.Pointer[time.Time] // gorilla's own setter must not run beside a write
+
+	opened    time.Time
+	lastPong  atomic.Int64 // nanoseconds after opened
 	done      chan struct{}
 	closeOnce sync.Once
 	closeErr  error
@@ -54,11 +58,10 @@ type wsConn struct {
 }
 
 func newWSConn(ws *websocket.Conn, onClose func()) *wsConn {
-	c := &wsConn{ws: ws, done: make(chan struct{}), onClose: onClose}
+	c := &wsConn{ws: ws, opened: time.Now(), done: make(chan struct{}), onClose: onClose}
 	ws.SetReadLimit(wsReadLimit)
-	c.lastPong.Store(time.Now().UnixNano())
 	ws.SetPongHandler(func(string) error {
-		c.lastPong.Store(time.Now().UnixNano())
+		c.lastPong.Store(int64(time.Since(c.opened)))
 		return nil
 	})
 	go c.keepAlive(wsPingInterval)
@@ -75,7 +78,7 @@ func (c *wsConn) keepAlive(every time.Duration) {
 		case <-c.done:
 			return
 		case <-t.C:
-			if time.Since(time.Unix(0, c.lastPong.Load())) > wsPongGrace*every ||
+			if time.Since(c.opened)-time.Duration(c.lastPong.Load()) > wsPongGrace*every ||
 				c.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(every)) != nil {
 				_ = c.Close()
 				return
@@ -98,6 +101,7 @@ func (c *wsConn) Read(p []byte) (int, error) {
 				return 0, err
 			}
 			if kind != websocket.BinaryMessage {
+				_ = c.Close()
 				return 0, errors.New("websocket: unexpected text message")
 			}
 			c.reader = r
@@ -118,6 +122,9 @@ func (c *wsConn) Write(p []byte) (int, error) {
 	sent := 0
 	for sent < len(p) {
 		end := min(sent+wsMaxFrame, len(p))
+		if t := c.writeDeadline.Load(); t != nil {
+			_ = c.ws.SetWriteDeadline(*t)
+		}
 		if err := c.ws.WriteMessage(websocket.BinaryMessage, p[sent:end]); err != nil {
 			return sent, err
 		}
@@ -139,12 +146,19 @@ func (c *wsConn) Close() error {
 	return c.closeErr
 }
 
-func (c *wsConn) LocalAddr() net.Addr                { return c.ws.LocalAddr() }
-func (c *wsConn) RemoteAddr() net.Addr               { return c.ws.RemoteAddr() }
-func (c *wsConn) SetReadDeadline(t time.Time) error  { return c.ws.SetReadDeadline(t) }
-func (c *wsConn) SetWriteDeadline(t time.Time) error { return c.ws.SetWriteDeadline(t) }
+func (c *wsConn) LocalAddr() net.Addr               { return c.ws.LocalAddr() }
+func (c *wsConn) RemoteAddr() net.Addr              { return c.ws.RemoteAddr() }
+func (c *wsConn) SetReadDeadline(t time.Time) error { return c.ws.SetReadDeadline(t) }
+
+// SetWriteDeadline may run beside a blocked Write: the stored value covers later frames, the
+// network connection's own deadline ends the one in progress.
+func (c *wsConn) SetWriteDeadline(t time.Time) error {
+	c.writeDeadline.Store(&t)
+	return c.ws.NetConn().SetWriteDeadline(t)
+}
+
 func (c *wsConn) SetDeadline(t time.Time) error {
-	return errors.Join(c.ws.SetReadDeadline(t), c.ws.SetWriteDeadline(t))
+	return errors.Join(c.SetReadDeadline(t), c.SetWriteDeadline(t))
 }
 
 // wsListener is a net.Listener whose connections arrive as authenticated WebSocket upgrades.
@@ -186,13 +200,13 @@ func listenWS(addr, token string) (*wsListener, error) {
 
 func (l *wsListener) upgrade(w http.ResponseWriter, r *http.Request, token string) {
 	switch {
-	case r.Method != http.MethodGet:
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
 	case !bearerMatches(r.Header.Get("Authorization"), token):
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
-	case r.Header.Get("Origin") != "":
+	case r.Method != http.MethodGet:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	case len(r.Header.Values("Origin")) > 0:
 		http.Error(w, "browsers are not supported", http.StatusForbidden)
 		return
 	}
@@ -247,11 +261,11 @@ func bearerMatches(header, token string) bool {
 
 // parseWSRemote reports whether remote is a WebSocket URL, and validates it if so.
 func parseWSRemote(remote string) (*url.URL, bool, error) {
-	u, err := url.Parse(remote)
-	if err != nil || (u.Scheme != "ws" && u.Scheme != "wss") {
-		return nil, false, nil // a plain host:port
+	if !strings.HasPrefix(remote, "ws://") && !strings.HasPrefix(remote, "wss://") {
+		return nil, false, nil // host:port, also for a host named ws
 	}
-	if u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	u, err := url.Parse(remote)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return nil, true, errors.New("--remote must look like wss://host" + wsBridgePath + ", without credentials or a query")
 	}
 	return u, true, nil

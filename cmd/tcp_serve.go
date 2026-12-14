@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -129,7 +130,8 @@ WebSocket: --ws-listen adds a second listener that carries the same protocol in
 a WebSocket at /v1/bridge, for clients and reverse proxies that only pass HTTPS.
 It does no TLS itself: put a reverse proxy with TLS in front, and keep the port
 off the internet. It always requires WACKYPUB_SERVE_TOKEN, checked before the
-upgrade and again on every RPC. The TLS flags apply to --listen only.`,
+upgrade and again on every RPC. The TLS flags, --tls-client-ca included,
+apply to --listen only.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		wsDir, err := GetWorkspaceDir()
@@ -210,11 +212,16 @@ upgrade and again on every RPC. The TLS flags apply to --listen only.`,
 			// not unblock Accept on a single-conn listener), then let in-flight
 			// turns finish or cancel per the existing cancellation semantics.
 			_ = lis.Close()
+			// Both at once: a client that is slow to finish on one listener must not delay
+			// the goodbye to the clients of the other.
+			var drain sync.WaitGroup
 			if wsServer != nil {
 				_ = wsLis.Close()
-				wsServer.GracefulStop()
+				drain.Add(1)
+				go func() { defer drain.Done(); wsServer.GracefulStop() }()
 			}
 			grpcServer.GracefulStop()
+			drain.Wait()
 			fmt.Fprintln(os.Stderr, "wackypub tcp-serve: drained, exiting")
 			return nil
 		case err := <-serveErr:

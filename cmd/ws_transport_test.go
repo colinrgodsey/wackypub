@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -26,15 +28,20 @@ import (
 
 const wsTestToken = "ws-test-token"
 
-// startWSServe runs tcp-serve with both listeners and returns the WebSocket address.
-func startWSServe(t *testing.T, ws string, extra ...string) string {
+func freeAddr(t *testing.T) string {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := lis.Addr().String()
-	_ = lis.Close()
+	defer lis.Close()
+	return lis.Addr().String()
+}
+
+// startWSServe runs tcp-serve with both listeners and returns the WebSocket address.
+func startWSServe(t *testing.T, ws string, extra ...string) string {
+	t.Helper()
+	addr := freeAddr(t)
 	t.Setenv(serveTokenEnv, wsTestToken)
 	startTCPServe(t, ws, append([]string{"--ws-listen", addr}, extra...)...)
 	t.Setenv(serveTokenEnv, "") // clients must bring their own
@@ -220,6 +227,137 @@ func TestWSBridgeFlagErrors(t *testing.T) {
 	}
 }
 
+func TestParseWSRemote(t *testing.T) {
+	for remote, want := range map[string]bool{
+		"ws:8423": false, "wss:8423": false, "host:8423": false, "[::1]:8423": false,
+		"ws://host/v1/bridge": true, "wss://host:444/v1/bridge": true,
+	} {
+		if _, isWS, err := parseWSRemote(remote); isWS != want || err != nil {
+			t.Errorf("%s: WebSocket=%v, error %v", remote, isWS, err)
+		}
+	}
+	for _, remote := range []string{"wss://", "wss:///v1/bridge", "ws://host/%zz"} {
+		if _, isWS, err := parseWSRemote(remote); !isWS || err == nil {
+			t.Errorf("%s was accepted", remote)
+		}
+	}
+}
+
+// gRPC sets deadlines while another goroutine writes, and needs them to end a stuck write.
+func TestWSWriteDeadlineDuringWrite(t *testing.T) {
+	client, _ := wsPair(t, nil) // the server end never reads, so the write gets stuck
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.Write(make([]byte, 64<<20))
+		done <- err
+	}()
+	time.Sleep(200 * time.Millisecond)
+	_ = client.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("want a timeout")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the deadline did not end the write")
+	}
+}
+
+// SIGTERM lets a turn on the WebSocket finish, and says goodbye to TCP clients meanwhile.
+func TestWSShutdownDrainsTurn(t *testing.T) {
+	served, agentID := stdioWorkspaceSlow(t, "drained-answer", 3*time.Second)
+	tcpAddr, wsAddr := freeAddr(t), freeAddr(t)
+	srv := exec.Command(getWackypubBin(t), "tcp-serve", "--listen", tcpAddr, "--ws-listen", wsAddr)
+	srv.Dir = served
+	srv.Env = append(os.Environ(), serveTokenEnv+"="+wsTestToken)
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Process.Kill() })
+	exited := make(chan error, 1)
+	go func() { exited <- srv.Wait() }()
+
+	t.Setenv(serveTokenEnv, "")
+	token := wsTokenFile(t, wsTestToken)
+	cli := bridgeClient(t, t.TempDir(), "--remote", "ws://"+wsAddr+"/v1/bridge", "--token-file", token)
+	ready := false
+	for i := 0; i < 100 && !ready; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, err := cli.InspectAgent(ctx, &agentv1.InspectAgentRequest{AgentId: agentID})
+		cancel()
+		if ready = err == nil; !ready {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if !ready {
+		t.Fatal("tcp-serve did not start")
+	}
+	// An idle HTTP/2 client on the TCP listener.
+	idle, err := net.Dial("tcp", tcpAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idle.Close()
+	_, _ = io.WriteString(idle, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00")
+	goneAt := make(chan time.Time, 1)
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := idle.Read(buf)
+			for b := buf[:n]; len(b) >= 9; { // frame header: length, type, flags, stream
+				size := int(b[0])<<16 | int(b[1])<<8 | int(b[2])
+				if b[3] == 7 { // GOAWAY
+					goneAt <- time.Now()
+					return
+				}
+				if len(b) < 9+size {
+					break
+				}
+				b = b[9+size:]
+			}
+			if err != nil {
+				goneAt <- time.Now()
+				return
+			}
+		}
+	}()
+
+	type reply struct {
+		text string
+		err  error
+		at   time.Time
+	}
+	got := make(chan reply, 1)
+	go func() {
+		text, err := streamReply(t, cli, agentID, "hi")
+		got <- reply{text, err, time.Now()}
+	}()
+	time.Sleep(time.Second) // the model answers after three
+	if err := srv.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	r := <-got
+	if r.err != nil || !strings.Contains(r.text, "drained-answer") {
+		t.Fatalf("the turn was cut off: %q, %v", r.text, r.err)
+	}
+	select {
+	case at := <-goneAt:
+		if r.at.Sub(at) < time.Second { // SIGTERM came two seconds before the answer
+			t.Fatal("the TCP client had to wait for the WebSocket turn")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the TCP client was never told")
+	}
+	select {
+	case err := <-exited:
+		if err != nil {
+			t.Fatalf("exit: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("tcp-serve did not exit")
+	}
+}
+
 func TestWSListenRequiresToken(t *testing.T) {
 	served, _ := stdioWorkspace(t, "unused")
 	t.Setenv(serveTokenEnv, "")
@@ -236,8 +374,28 @@ func TestWSListenRequiresToken(t *testing.T) {
 // With TLS on the TCP listener the WebSocket listener still works, and the TCP one stays TLS.
 func TestWSListenNextToTLS(t *testing.T) {
 	served, agentID := stdioWorkspace(t, "side-by-side")
-	addr := startWSServe(t, served, "--tls-self-signed")
-	cli := bridgeClient(t, t.TempDir(), "--remote", "ws://"+addr+"/v1/bridge", "--token-file", wsTokenFile(t, wsTestToken))
+	cert := filepath.Join(t.TempDir(), "cert.pem")
+	t.Setenv(serveTokenEnv, wsTestToken)
+	addr := freeAddr(t)
+	tcpAddr := startTCPServe(t, served, "--ws-listen", addr, "--tls-self-signed", "--tls-cert-out", cert)
+	t.Setenv(serveTokenEnv, "")
+	token := wsTokenFile(t, wsTestToken)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for _, tc := range []struct {
+		name string
+		args []string
+		ok   bool
+	}{
+		{"TCP with TLS", []string{"--tls-ca", cert}, true},
+		{"TCP without TLS", nil, false},
+	} {
+		c := bridgeClient(t, t.TempDir(), append([]string{"--remote", tcpAddr, "--token-file", token}, tc.args...)...)
+		if _, err := c.InspectAgent(ctx, &agentv1.InspectAgentRequest{AgentId: agentID}); (err == nil) != tc.ok {
+			t.Fatalf("%s: want success=%v, got %v", tc.name, tc.ok, err)
+		}
+	}
+	cli := bridgeClient(t, t.TempDir(), "--remote", "ws://"+addr+"/v1/bridge", "--token-file", token)
 	if got, err := streamReply(t, cli, agentID, "hi"); err != nil || !strings.Contains(got, "side-by-side") {
 		t.Fatalf("reply %q, error %v", got, err)
 	}
@@ -429,11 +587,14 @@ func TestWSConnectionLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
+	accepted := make(chan net.Conn, wsMaxConns+1)
 	go func() {
 		for {
-			if _, err := l.Accept(); err != nil {
+			c, err := l.Accept()
+			if err != nil {
 				return
 			}
+			accepted <- c
 		}
 	}()
 	u := &url.URL{Scheme: "ws", Host: l.Addr().String(), Path: wsBridgePath}
@@ -446,6 +607,18 @@ func TestWSConnectionLimit(t *testing.T) {
 	}
 	if _, err := dialWS(context.Background(), u, wsTestToken); err == nil || !strings.Contains(err.Error(), "503") {
 		t.Fatalf("want HTTP 503 above the limit, got %v", err)
+	}
+	_ = (<-accepted).Close() // frees one slot, once
+	c, err := dialWS(context.Background(), u, wsTestToken)
+	if err != nil {
+		t.Fatalf("a closed connection did not free its slot: %v", err)
+	}
+	defer c.Close()
+	if _, err := dialWS(context.Background(), u, wsTestToken); err == nil {
+		t.Fatal("one closed connection freed more than one slot")
+	}
+	for range wsMaxConns {
+		defer (<-accepted).Close()
 	}
 }
 
@@ -460,6 +633,12 @@ func TestWSOversizedAndTextMessagesEndTheConnection(t *testing.T) {
 			go func() { _ = client.(*wsConn).ws.WriteMessage(tc.kind, make([]byte, tc.size)) }()
 			if _, err := io.Copy(io.Discard, server); err == nil {
 				t.Fatal("want an error")
+			}
+			_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
+			_, err := client.Read(make([]byte, 1))
+			var timeout net.Error
+			if err == nil || errors.As(err, &timeout) && timeout.Timeout() {
+				t.Fatalf("the connection was left open: %v", err)
 			}
 		})
 	}
