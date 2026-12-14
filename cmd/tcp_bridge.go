@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
@@ -31,20 +33,23 @@ const bridgeHopsMD = "wackypub-bridge-hops"
 const maxBridgeMsgBytes = 50 << 20
 
 var tcpBridgeCmd = &cobra.Command{
-	Use:   "tcp-bridge --remote host:port|wss://host/v1/bridge [--token-file F]",
+	Use:   "tcp-bridge --remote host:port|wss://host/v1/bridge|https://host/v1/rpc [--token-file F]",
 	Short: "bridge the stdio agent protocol to a remote tcp-serve",
 	Long: "Speaks the stdio agent protocol on stdin/stdout and forwards every RPC to a remote " +
 		"tcp-serve over gRPC, clearing WorkspaceDir so the server uses its own workspace. " +
 		"The token comes from --token-file or WACKYPUB_SERVE_TOKEN, never from an argument.\n\n" +
 		"A wss:// remote reaches a tcp-serve --ws-listen behind an HTTPS reverse proxy. It honours " +
 		"HTTPS_PROXY and verifies the certificate with the system root store; the --tls flags " +
-		"apply to host:port remotes only.",
+		"apply to host:port remotes only.\n\n" +
+		"An https://host/v1/rpc remote sends one HTTPS request per RPC, for networks that pass " +
+		"neither raw TCP nor WebSockets. It honours HTTPS_PROXY and NO_PROXY, always verifies " +
+		"the certificate and follows no redirect. A proxy that decrypts TLS can read the token.",
 	RunE: runTcpBridge,
 }
 
 func init() {
 	f := tcpBridgeCmd.Flags()
-	f.String("remote", "", "host:port of the remote tcp-serve, or wss://host/v1/bridge for its WebSocket listener")
+	f.String("remote", "", "host:port of the remote tcp-serve, wss://host/v1/bridge for its WebSocket listener, or https://host/v1/rpc for its HTTPS RPC face")
 	f.String("token-file", "", "file holding the bearer token")
 	f.Bool("tls", false, "use TLS with the system root store")
 	f.String("tls-ca", "", "PEM CA file for server certificate verification")
@@ -114,6 +119,18 @@ func runTcpBridge(cmd *cobra.Command, args []string) error {
 	token, err := tokenFor(tokenFile)
 	if err != nil {
 		return err
+	}
+	if ru, isRPC, err := parseRPCRemote(remote); isRPC {
+		if err != nil {
+			return err
+		}
+		if useTLS {
+			return fmt.Errorf("the --tls flags apply to host:port remotes only: https:// always verifies the certificate")
+		}
+		if ru.Scheme == "http" && !insecureOK && !isLoopbackHost(ru.Hostname()) {
+			return fmt.Errorf("refusing http:// to %s: use https:// or --allow-insecure-plaintext", ru.Hostname())
+		}
+		return serveStdioBridge(&httpsRPC{base: ru.String(), token: token, hc: rpcHTTPClient()})
 	}
 	if u, isWS, err := parseWSRemote(remote); isWS {
 		if err != nil {
@@ -335,7 +352,7 @@ func clearWorkspaceDir(b []byte, fullMethod string) []byte {
 }
 
 // serveStdioBridge serves the stdio agent protocol, forwarding every RPC to conn.
-func serveStdioBridge(conn *grpc.ClientConn) error {
+func serveStdioBridge(conn grpc.ClientConnInterface) error {
 	handler := func(srv any, stream grpc.ServerStream) error {
 		fullMethod, ok := grpc.Method(stream.Context())
 		if !ok {
@@ -404,4 +421,37 @@ func hopsFromContext(ctx context.Context) string {
 		}
 	}
 	return os.Getenv("WACKYPUB_BRIDGE_HOPS")
+}
+
+// parseRPCRemote reports whether remote is the plain-HTTPS RPC face.
+func parseRPCRemote(remote string) (*url.URL, bool, error) {
+	if !strings.HasPrefix(remote, "https://") && !strings.HasPrefix(remote, "http://") {
+		return nil, false, nil
+	}
+	u, err := url.Parse(remote)
+	if err != nil {
+		return nil, true, fmt.Errorf("malformed remote")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Hostname() == "" || u.Fragment != "" {
+		return nil, true, fmt.Errorf("credentials or a query in the remote URL are not allowed")
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.RawPath = ""
+	if u.Path == "" {
+		return nil, true, fmt.Errorf("an https:// remote must name the /v1/rpc path")
+	}
+	return u, true, nil
+}
+
+// rpcHTTPClient is the client for an https:// remote. It keeps the default transport's
+// settings (HTTP/2, dial and TLS handshake timeouts, idle-connection limits), follows no
+// redirect, and uses the proxy settings from the environment (HTTPS_PROXY, NO_PROXY).
+func rpcHTTPClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.ResponseHeaderTimeout = rpcIdleLimit
+	tr.Proxy = http.ProxyFromEnvironment
+	return &http.Client{
+		Transport:     tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }

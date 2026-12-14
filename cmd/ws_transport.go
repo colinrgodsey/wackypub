@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
 // The WebSocket transport carries the same gRPC byte stream as the TCP listener, for networks
@@ -163,6 +165,8 @@ func (c *wsConn) SetDeadline(t time.Time) error {
 
 // wsListener is a net.Listener whose connections arrive as authenticated WebSocket upgrades.
 type wsListener struct {
+	// rpc serves one RPC per HTTPS request; set once the gRPC server exists.
+	rpc   func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops string, token string)
 	tcp   net.Listener
 	http  *http.Server
 	conns chan net.Conn
@@ -172,7 +176,7 @@ type wsListener struct {
 }
 
 // listenWS starts the HTTP side of the WebSocket listener. token must not be empty.
-func listenWS(addr, token string) (*wsListener, error) {
+func listenWS(addr, token string, rpc func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops string, token string)) (*wsListener, error) {
 	if token == "" {
 		return nil, fmt.Errorf("--ws-listen requires %s, also on loopback: it is meant to be published by a reverse proxy", serveTokenEnv)
 	}
@@ -188,6 +192,8 @@ func listenWS(addr, token string) (*wsListener, error) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc(wsBridgePath, func(w http.ResponseWriter, r *http.Request) { l.upgrade(w, r, token) })
+	mux.HandleFunc(wsRPCPath, func(w http.ResponseWriter, r *http.Request) { l.rpcHandler(w, r, token) })
+	l.rpc = rpc
 	l.http = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	go func() {
 		if err := l.http.Serve(tcp); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -243,7 +249,15 @@ func (l *wsListener) Accept() (net.Conn, error) {
 	}
 }
 
+// Shutdown stops accepting and lets in-flight HTTP handlers finish.
+func (l *wsListener) Shutdown(ctx context.Context) error {
+	l.once.Do(func() { close(l.done) })
+	return l.http.Shutdown(ctx)
+}
+
 // Close stops accepting. Connections already handed to gRPC are gRPC's to finish.
+// After Shutdown it leaves the HTTP server to Shutdown, which waits for running requests:
+// grpc.Server.Serve closes this listener when Accept fails, mid-drain.
 func (l *wsListener) Close() error {
 	l.once.Do(func() {
 		close(l.done)
@@ -290,4 +304,87 @@ func dialWS(ctx context.Context, u *url.URL, token string) (net.Conn, error) {
 		return nil, fmt.Errorf("connecting to %s: %w", u.Host, err)
 	}
 	return newWSConn(ws, nil), nil
+}
+
+// wsRPCPath is the plain-HTTPS RPC face: one request per RPC, streamed reply.
+const wsRPCPath = "/v1/rpc/"
+
+// wsRPCService is the only service the RPC face exposes.
+const wsRPCService = "wackypub.agent.v1.AgentService"
+
+// maxRPCBody bounds a request message, matching the gRPC limit.
+const maxRPCBody = 50 << 20
+
+// rpcFrameType values on the wire: message, heartbeat, final status.
+const (
+	rpcFrameMessage   = 1
+	rpcFrameHeartbeat = 2
+	rpcFrameStatus    = 3
+)
+
+// rpcHandler serves POST /v1/rpc/<service>/<method> with the raw request body and
+// a streamed reply. token is checked before anything else runs.
+func (l *wsListener) rpcHandler(w http.ResponseWriter, r *http.Request, token string) {
+	if !bearerMatches(r.Header.Get("Authorization"), token) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if len(r.Header.Values("Origin")) > 0 {
+		http.Error(w, "browsers are not supported", http.StatusForbidden)
+		return
+	}
+	select {
+	case l.slots <- struct{}{}:
+	default:
+		http.Error(w, "too many requests", http.StatusServiceUnavailable)
+		return
+	}
+	defer func() { <-l.slots }()
+	rest := strings.TrimPrefix(r.URL.Path, wsRPCPath)
+	svc, meth, ok := strings.Cut(rest, "/")
+	if !ok || svc != wsRPCService || !wsRPCMethodKnown(meth) {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxRPCBody+1))
+	if err != nil {
+		http.Error(w, "read body", http.StatusBadRequest)
+		return
+	}
+	if len(body) > maxRPCBody {
+		http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store, no-transform")
+	if l.rpc == nil {
+		http.Error(w, "no rpc server", http.StatusServiceUnavailable)
+		return
+	}
+	l.rpc(w, r, meth, body, r.Header.Get("wackypub-bridge-hops"), token)
+}
+
+// wsRPCMethodKnown reports whether meth is a method of the registered service.
+func wsRPCMethodKnown(meth string) bool {
+	var found bool
+	protoregistry.GlobalFiles.RangeFiles(func(fd protoreflect.FileDescriptor) bool {
+		for i := 0; i < fd.Services().Len(); i++ {
+			sd := fd.Services().Get(i)
+			if string(sd.FullName()) != wsRPCService {
+				continue
+			}
+			for j := 0; j < sd.Methods().Len(); j++ {
+				if string(sd.Methods().Get(j).Name()) == meth {
+					found = true
+					return false
+				}
+			}
+		}
+		return true
+	})
+	return found
 }

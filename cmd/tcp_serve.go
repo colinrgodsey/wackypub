@@ -9,10 +9,13 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/binary"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -20,14 +23,17 @@ import (
 	"syscall"
 	"time"
 
+	adkAgent "github.com/colinrgodsey/wackypub/pkg/agent"
 	"github.com/spf13/cobra"
+	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
-
-	adkAgent "github.com/colinrgodsey/wackypub/pkg/agent"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
 // serveTokenEnv is the shared bearer secret for TCP serving. The protocol is
@@ -127,7 +133,8 @@ the transport local and can stay plaintext. Default is plaintext with no TLS
 flags.
 
 WebSocket: --ws-listen adds a second listener that carries the same protocol in
-a WebSocket at /v1/bridge, for clients and reverse proxies that only pass HTTPS.
+a WebSocket at /v1/bridge, and one RPC per HTTPS request at /v1/rpc/, for clients
+and reverse proxies that only pass HTTPS. A proxy that decrypts TLS can read the token.
 It does no TLS itself: put a reverse proxy with TLS in front, and keep the port
 off the internet. It always requires WACKYPUB_SERVE_TOKEN, checked before the
 upgrade and again on every RPC. The TLS flags, --tls-client-ca included,
@@ -171,7 +178,35 @@ apply to --listen only.`,
 		var wsServer *grpc.Server
 		var wsLis *wsListener
 		if wsListenAddr != "" {
-			if wsLis, err = listenWS(wsListenAddr, token); err != nil {
+			rpcFn := func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops string, token string) {
+				mu := &sync.Mutex{}
+				defer func() {
+					if rec := recover(); rec != nil {
+						fmt.Fprintln(os.Stderr, "rpc panic: "+fmt.Sprint(rec))
+						_ = writeRPCFrame(w, mu, rpcFrameStatus, statusBytes(codes.Internal, "internal error"))
+					}
+				}()
+				if _, dok := wsRPCMethodDesc(meth); !dok {
+					writeRPCFrame(w, mu, rpcFrameStatus, statusBytes(codes.NotFound, "no such method"))
+					return
+				}
+				md := metadata.MD{}
+				if hops != "" {
+					md.Set("wackypub-bridge-hops", hops)
+				}
+				ctx := metadata.NewIncomingContext(r.Context(), md)
+				st := &rpcStream{ctx: ctx, w: w, mu: mu, body: body}
+				if !bearerMatches(r.Header.Get("Authorization"), token) {
+					writeRPCFrame(w, st.mu, rpcFrameStatus, statusBytes(codes.Unauthenticated, "unauthorized"))
+					return
+				}
+				stop := startRPCHeartbeat(w, mu)
+				defer stop()
+				err := router.Dispatch(ctx, "/"+wsRPCService+"/"+meth, st)
+				stop()
+				st.finish(err)
+			}
+			if wsLis, err = listenWS(wsListenAddr, token, rpcFn); err != nil {
 				return err
 			}
 			defer wsLis.Close()
@@ -216,9 +251,16 @@ apply to --listen only.`,
 			// the goodbye to the clients of the other.
 			var drain sync.WaitGroup
 			if wsServer != nil {
-				_ = wsLis.Close()
+				// Shutdown first: GracefulStop closes wsLis, and Close would cut the HTTPS
+				// requests that Shutdown is waiting for. Upgraded WebSockets are not HTTP
+				// handlers any more, so Shutdown does not wait for them; GracefulStop does.
+				// Like GracefulStop, Shutdown waits for running turns however long they take.
 				drain.Add(1)
-				go func() { defer drain.Done(); wsServer.GracefulStop() }()
+				go func() {
+					defer drain.Done()
+					_ = wsLis.Shutdown(context.Background())
+					wsServer.GracefulStop()
+				}()
 			}
 			grpcServer.GracefulStop()
 			drain.Wait()
@@ -377,3 +419,118 @@ func sha256Sum(b []byte) string {
 	sum := sha256.Sum256(b)
 	return fmt.Sprintf("%x", sum)
 }
+
+// rpcStream adapts one HTTPS request to the gRPC server stream contract.
+type rpcStream struct {
+	mu   *sync.Mutex
+	ctx  context.Context
+	w    http.ResponseWriter
+	body []byte
+	recv bool
+}
+
+func (s *rpcStream) Context() context.Context     { return s.ctx }
+func (s *rpcStream) SetHeader(metadata.MD) error  { return nil }
+func (s *rpcStream) SendHeader(metadata.MD) error { return nil }
+func (s *rpcStream) SetTrailer(metadata.MD)       {}
+func (s *rpcStream) SendMsg(m any) error {
+	b, err := proto.Marshal(m.(proto.Message))
+	if err != nil {
+		return err
+	}
+	return writeRPCFrame(s.w, s.mu, rpcFrameMessage, b)
+}
+func (s *rpcStream) RecvMsg(m any) error {
+	if s.recv {
+		return io.EOF
+	}
+	s.recv = true
+	return proto.Unmarshal(s.body, m.(proto.Message))
+}
+
+// finish writes the single final status frame.
+func (s *rpcStream) finish(err error) {
+	code := codes.OK
+	msg := ""
+	if err != nil {
+		pb := status.Convert(err).Proto()
+		code = codes.Code(pb.GetCode())
+		msg = pb.GetMessage()
+	}
+	st := &rpcstatus.Status{Code: int32(code), Message: msg}
+	b, _ := proto.Marshal(st)
+	_ = writeRPCFrame(s.w, s.mu, rpcFrameStatus, b)
+}
+
+// writeRPCFrame writes one type+length+data frame and flushes.
+func writeRPCFrame(w http.ResponseWriter, mu *sync.Mutex, typ byte, data []byte) error {
+	mu.Lock()
+	defer mu.Unlock()
+	hdr := []byte{typ, 0, 0, 0, 0}
+	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(data)))
+	_, werr := w.Write(hdr)
+	if werr == nil && len(data) > 0 {
+		_, werr = w.Write(data)
+	}
+	if werr != nil {
+		return werr
+	}
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	return nil
+}
+
+// statusBytes serializes a google.rpc.Status.
+func statusBytes(code codes.Code, msg string) []byte {
+	b, _ := proto.Marshal(&rpcstatus.Status{Code: int32(code), Message: msg})
+	return b
+}
+
+// wsRPCMethodDesc finds the method descriptor by name.
+func wsRPCMethodDesc(meth string) (protoreflect.MethodDescriptor, bool) {
+	var found protoreflect.MethodDescriptor
+	protoregistry.GlobalFiles.RangeFiles(func(fd protoreflect.FileDescriptor) bool {
+		for i := 0; i < fd.Services().Len(); i++ {
+			sd := fd.Services().Get(i)
+			if string(sd.FullName()) != wsRPCService {
+				continue
+			}
+			for j := 0; j < sd.Methods().Len(); j++ {
+				if string(sd.Methods().Get(j).Name()) == meth {
+					found = sd.Methods().Get(j)
+					return false
+				}
+			}
+		}
+		return true
+	})
+	return found, found != nil
+}
+
+// startRPCHeartbeat writes a heartbeat at once then every interval until stopped.
+func startRPCHeartbeat(w http.ResponseWriter, mu *sync.Mutex) func() {
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	every := wsHeartbeatEvery
+	go func() {
+		defer close(stopped)
+		writeRPCFrame(w, mu, rpcFrameHeartbeat, nil)
+		tk := time.NewTicker(every)
+		defer tk.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tk.C:
+				writeRPCFrame(w, mu, rpcFrameHeartbeat, nil)
+			}
+		}
+	}()
+	var once sync.Once
+	// Safe to call more than once: the handler stops it before the final status and again on the way out.
+	return func() { once.Do(func() { close(done) }); <-stopped }
+}
+
+// wsHeartbeatEvery is the heartbeat interval on the RPC face.
+var wsHeartbeatEvery = 15 * time.Second
