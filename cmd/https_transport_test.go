@@ -253,7 +253,7 @@ func TestHTTPSRPCRealPromptThroughProxies(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", proxy)
 	t.Setenv("SSL_CERT_FILE", ca)
 	t.Setenv("NO_PROXY", "")
-	cli := rpcBridge(t, "https://"+front+"/v1/rpc")
+	cli := rpcBridge(t, "https://example.com/v1/rpc")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	resp, err := cli.AddAndGenerateTurn(ctx, &agentv1.AddAndGenerateTurnRequest{AgentId: "stub", UserMessage: "ping-the-agent"})
@@ -273,7 +273,7 @@ func TestHTTPSRPCRealPromptThroughProxies(t *testing.T) {
 	if tunnels.Load() == 0 {
 		t.Fatal("the bridge did not use HTTPS_PROXY")
 	}
-	if s := sent.String(); strings.Contains(s, "tok") || strings.Contains(s, "ping-the-agent") {
+	if s := sent.String(); strings.Contains(s, "tok") || strings.Contains(s, "ping-the-agent") || strings.Contains(s, "/v1/rpc") {
 		t.Fatal("the proxy could read the token or the prompt")
 	}
 }

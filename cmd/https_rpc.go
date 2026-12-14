@@ -58,7 +58,9 @@ func (c *httpsRPC) Invoke(ctx context.Context, method string, args, reply any, _
 	if resp.StatusCode != http.StatusOK {
 		return status.Errorf(codes.Unavailable, "rpc status %d", resp.StatusCode)
 	}
-	return readRPCFrames(&idleReader{r: resp.Body}, reply)
+	ir := &idleReader{r: resp.Body}
+	defer ir.Close()
+	return readRPCFrames(ir, reply)
 }
 
 func (c *httpsRPC) NewStream(ctx context.Context, desc *grpc.StreamDesc, method string, _ ...grpc.CallOption) (grpc.ClientStream, error) {
@@ -126,7 +128,12 @@ func (s *httpsStream) RecvMsg(m any) error {
 		}
 		s.body = &idleReader{r: resp.Body}
 	}
-	return readRPCFrame(s.body, m)
+	err := readRPCFrame(s.body, m)
+	if err != nil {
+		_ = s.body.Close()
+		s.err = err
+	}
+	return err
 }
 
 func (s *httpsStream) Header() (metadata.MD, error) { return nil, nil }
@@ -224,20 +231,30 @@ type idleReader struct {
 }
 
 func (i *idleReader) Read(p []byte) (int, error) {
+	if i.timer == nil {
+		i.arm()
+	}
 	n, err := i.r.Read(p)
 	if err != nil && i.fired.Load() {
 		err = status.Error(codes.Unavailable, "no data for 60s")
 	}
 	if err == nil && n > 0 {
-		if i.timer != nil {
-			i.timer.Stop()
-		}
-		i.timer = time.AfterFunc(rpcIdleLimit, func() { i.fired.Store(true); _ = i.r.(interface{ Close() error }).Close() })
+		i.arm()
 	}
 	return n, err
 }
 
+func (i *idleReader) arm() {
+	if i.timer != nil {
+		i.timer.Stop()
+	}
+	i.timer = time.AfterFunc(rpcIdleLimit, func() { i.fired.Store(true); _ = i.r.(interface{ Close() error }).Close() })
+}
+
 func (i *idleReader) Close() error {
+	if i.timer != nil {
+		i.timer.Stop()
+	}
 	if c, ok := i.r.(io.Closer); ok {
 		return c.Close()
 	}

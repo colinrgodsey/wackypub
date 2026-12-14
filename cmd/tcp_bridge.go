@@ -427,9 +427,9 @@ func parseRPCRemote(remote string) (*url.URL, bool, error) {
 	}
 	u, err := url.Parse(remote)
 	if err != nil {
-		return nil, true, err
+		return nil, true, fmt.Errorf("malformed remote")
 	}
-	if u.User != nil || u.RawQuery != "" {
+	if u.User != nil || u.RawQuery != "" || u.Hostname() == "" || u.Fragment != "" {
 		return nil, true, fmt.Errorf("credentials or a query in the remote URL are not allowed")
 	}
 	if u.Path == "" || u.Path == "/" {
@@ -444,7 +444,8 @@ func parseRPCRemote(remote string) (*url.URL, bool, error) {
 // Unlike http.ProxyFromEnvironment it also proxies loopback hosts, and it ignores NO_PROXY.
 func rpcHTTPClient() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.Proxy = rpcProxy
+	tr.ResponseHeaderTimeout = rpcIdleLimit
+	tr.Proxy = http.ProxyFromEnvironment
 	return &http.Client{
 		Transport:     tr,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
