@@ -453,8 +453,9 @@ func (s *rpcStream) finish(err error) {
 	code := codes.OK
 	msg := ""
 	if err != nil {
-		code = grpc.Code(err)
-		msg = err.Error()
+		pb := status.Convert(err).Proto()
+		code = codes.Code(pb.GetCode())
+		msg = pb.GetMessage()
 	}
 	st := &rpcstatus.Status{Code: int32(code), Message: msg}
 	b, _ := proto.Marshal(st)

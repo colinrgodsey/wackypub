@@ -141,29 +141,13 @@ func (s *RoutingServer) StreamHandler(srv any, stream grpc.ServerStream) (err er
 		return status.Errorf(codes.Internal, "no method in context")
 	}
 
-	defer func() {
-		if r := recover(); r != nil {
-			if IsUnrecoverable(r) {
-				fmt.Fprintf(os.Stderr, "wackypub stdio-serve: fatal unrecoverable panic in RPC %s: %v\n", fullMethod, r)
-				panic(r)
-			}
-			stack := debug.Stack()
-			fmt.Fprintf(os.Stderr, "wackypub stdio-serve: recovered panic in RPC %s: %v\n%s\n", fullMethod, r, stack)
-			err = status.Errorf(codes.Internal, "internal server error: %v", r)
-		} else if err != nil {
-			if IsUnrecoverable(err) {
-				fmt.Fprintf(os.Stderr, "wackypub stdio-serve: fatal unrecoverable state in RPC %s: %v\n", fullMethod, err)
-				panic(err)
-			}
-			err = ToGRPCError(err)
-		}
-	}()
-
+	defer s.recoverRPC(fullMethod, &err)
 	return s.dispatch(stream.Context(), fullMethod, stream)
 }
 
 // Dispatch runs one RPC for fullMethod over stream; the exported entry point for non-gRPC transports.
-func (s *RoutingServer) Dispatch(ctx context.Context, fullMethod string, stream grpc.ServerStream) error {
+func (s *RoutingServer) Dispatch(ctx context.Context, fullMethod string, stream grpc.ServerStream) (err error) {
+	defer s.recoverRPC(fullMethod, &err)
 	return s.dispatch(ctx, fullMethod, stream)
 }
 
@@ -394,4 +378,23 @@ func (s *RoutingServer) dispatch(ctx context.Context, fullMethod string, stream 
 		return status.Errorf(codes.Internal, "method %q returned non-error in second position", methodName)
 	}
 	return stream.SendMsg(results[0].Interface())
+}
+
+// recoverRPC applies the shared panic and domain-error handling to an RPC.
+func (s *RoutingServer) recoverRPC(fullMethod string, err *error) {
+	if r := recover(); r != nil {
+		if IsUnrecoverable(r) {
+			fmt.Fprintf(os.Stderr, "wackypub stdio-serve: fatal unrecoverable panic in RPC %s: %v\n", fullMethod, r)
+			panic(r)
+		}
+		stack := debug.Stack()
+		fmt.Fprintf(os.Stderr, "wackypub stdio-serve: recovered panic in RPC %s: %v\n%s\n", fullMethod, r, stack)
+		*err = status.Errorf(codes.Internal, "internal server error: %v", r)
+	} else if *err != nil {
+		if IsUnrecoverable(*err) {
+			fmt.Fprintf(os.Stderr, "wackypub stdio-serve: fatal unrecoverable state in RPC %s: %v\n", fullMethod, *err)
+			panic(*err)
+		}
+		*err = ToGRPCError(*err)
+	}
 }

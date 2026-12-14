@@ -84,6 +84,7 @@ func (c *httpsRPC) do(ctx context.Context, method string, body []byte) (*http.Re
 
 // httpsStream buffers sends until the first receive, then streams the reply.
 type httpsStream struct {
+	err     error
 	conn    *httpsRPC
 	ctx     context.Context
 	method  string
@@ -105,6 +106,9 @@ func (s *httpsStream) SendMsg(m any) error {
 }
 
 func (s *httpsStream) RecvMsg(m any) error {
+	if s.err != nil {
+		return s.err
+	}
 	if !s.sent {
 		s.sent = true
 		resp, err := s.conn.do(s.ctx, s.method, s.payload)
@@ -117,7 +121,8 @@ func (s *httpsStream) RecvMsg(m any) error {
 		}
 		if resp.StatusCode != http.StatusOK {
 			_ = resp.Body.Close()
-			return status.Errorf(codes.Unavailable, "rpc status %d", resp.StatusCode)
+			s.err = status.Errorf(codes.Unavailable, "rpc status %d", resp.StatusCode)
+			return s.err
 		}
 		s.body = &idleReader{r: resp.Body}
 	}
@@ -156,27 +161,22 @@ func readRPCFrames(r io.Reader, reply any) error {
 
 // readRPCFrame reads one frame for a streaming reply.
 func readRPCFrame(r io.Reader, m any) error {
-	typ, data, err := nextRPCFrame(r)
-	if err != nil {
-		return mapRPCError(err)
-	}
-	switch typ {
-	case rpcFrameMessage:
+	for {
+		typ, data, err := nextRPCFrame(r)
+		if err != nil {
+			return mapRPCError(err)
+		}
+		if typ == rpcFrameHeartbeat {
+			continue
+		}
+		if typ != rpcFrameMessage {
+			return status.Error(codes.Internal, "unexpected frame type")
+		}
 		return unmarshalInto(data, m)
-	case rpcFrameStatus:
-		var st rpcstatus.Status
-		if err := proto.Unmarshal(data, &st); err != nil {
-			return err
-		}
-		if st.Code != 0 {
-			return status.Error(codes.Code(st.Code), st.Message)
-		}
-		return io.EOF
 	}
-	return readRPCFrame(r, m)
 }
 
-// nextRPCFrame reads one type+length+data frame, ignoring heartbeats.
+// nextRPCFrame reads one type+length+data frame; heartbeats are returned to the caller.
 func nextRPCFrame(r io.Reader) (byte, []byte, error) {
 	hdr := make([]byte, 5)
 	if _, err := io.ReadFull(r, hdr); err != nil {

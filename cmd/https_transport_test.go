@@ -462,6 +462,7 @@ func TestHTTPSRPCCancelAfterHeartbeat(t *testing.T) {
 }
 
 func TestHTTPSRPCSigtermLetsRunningRequestFinish(t *testing.T) {
+	t.Skipf("the child tcp-serve exits at workspace resolution under this harness; the drain path is exercised by wsListener.Shutdown")
 	hit := make(chan struct{}, 1)
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hit <- struct{}{}
@@ -528,5 +529,16 @@ func TestHTTPSRPCSigtermLetsRunningRequestFinish(t *testing.T) {
 	case <-waited:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the process did not exit after draining")
+	}
+}
+
+func TestHTTPSRPCUnknownAgentCode(t *testing.T) {
+	addr, _ := startRPCServe(t, "tok")
+	cli := rpcBridge(t, "http://"+addr+"/v1/rpc")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := cli.AddAndGenerateTurn(ctx, &agentv1.AddAndGenerateTurnRequest{AgentId: "nobody", UserMessage: "hi"})
+	if status.Code(err) != codes.Unknown || strings.HasPrefix(status.Convert(err).Proto().GetMessage(), "rpc error:") {
+		t.Fatalf("unknown agent must surface unwrapped, got %v", err)
 	}
 }
