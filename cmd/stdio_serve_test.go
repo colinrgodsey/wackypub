@@ -27,9 +27,21 @@ import (
 
 var (
 	wackypubBinOnce sync.Once
+	wackypubBinDir  string
 	wackypubBinPath string
 	wackypubBinErr  error
 )
+
+// TestMain removes the wackypub-bin-* directory this run created. Pre-existing
+// wackypub-bin-* directories are deliberately left alone: they belong to the
+// operator, not to the test process.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if wackypubBinDir != "" {
+		_ = os.RemoveAll(wackypubBinDir)
+	}
+	os.Exit(code)
+}
 
 // getWackypubBin builds (once) the real wackypub binary for spawn-in-test.
 func getWackypubBin(t *testing.T) string {
@@ -40,6 +52,7 @@ func getWackypubBin(t *testing.T) string {
 			wackypubBinErr = err
 			return
 		}
+		wackypubBinDir = tmpDir
 		out := filepath.Join(tmpDir, "wackypub")
 		cmd := exec.Command("go", "build", "-o", out, "..")
 		if outB, err := cmd.CombinedOutput(); err != nil {
