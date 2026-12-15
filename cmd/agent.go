@@ -713,16 +713,44 @@ each session has been quiet.`,
 			return fmt.Errorf("agent_id is required. Usage: wackypub agent <agent_id> cancel")
 		}
 
-		result, err := sdk.CancelAgentTurn(agentID)
+		manifest, err := adkAgent.LoadRemoteManifest(wsDir)
+		if err != nil {
+			return fmt.Errorf("loading REMOTE_MANIFEST: %w", err)
+		}
+		_, bridged := manifest.Lookup(agentID)
+		if !bridged {
+			// Native agent: keep the in-process turn registry + session-lock
+			// SIGTERM fallback behaviour (D85). A turn running in another local
+			// process is reached through the lock file, not the registry.
+			result, err := sdk.CancelAgentTurn(agentID)
+			if err != nil {
+				return err
+			}
+			if result.Scope == adkAgent.CancelScopeInProcess {
+				fmt.Printf("Cancelled the in-flight turn for agent %q.\n", result.AgentID)
+				return nil
+			}
+			fmt.Printf("Sent SIGTERM to pid %d (%s), which holds agent %q's session lock; its turn stops at the next cancellation checkpoint.\n",
+				result.PID, result.Program, result.AgentID)
+			return nil
+		}
+
+		// Bridged agent (REMOTE_MANIFEST route: wackyacp harness, tcp-bridge,
+		// etc): route the cancel through the same client the prompt path uses so
+		// CancelTurn reaches the process actually running the turn.
+		client, cleanup, err := adkAgent.ResolveAgentClient(cmdCtx(cmd), sdk, agentID)
 		if err != nil {
 			return err
 		}
-		if result.Scope == adkAgent.CancelScopeInProcess {
-			fmt.Printf("Cancelled the in-flight turn for agent %q.\n", result.AgentID)
-			return nil
+		defer cleanup()
+
+		if _, err := client.CancelTurn(cmdCtx(cmd), &agentv1.CancelTurnRequest{
+			AgentId:      agentID,
+			WorkspaceDir: wsDir,
+		}); err != nil {
+			return err
 		}
-		fmt.Printf("Sent SIGTERM to pid %d (%s), which holds agent %q's session lock; its turn stops at the next cancellation checkpoint.\n",
-			result.PID, result.Program, result.AgentID)
+		fmt.Printf("Cancelled the in-flight turn for agent %q (routed through its bridge).\n", agentID)
 		return nil
 	},
 }

@@ -56,6 +56,10 @@ func (s *shimImpl) GenerateTurn(ctx context.Context, req *agentv1.GenerateTurnRe
 	}, nil
 }
 
+func (s *shimImpl) CancelTurn(ctx context.Context, req *agentv1.CancelTurnRequest) (*agentv1.CancelTurnResponse, error) {
+	return &agentv1.CancelTurnResponse{}, nil
+}
+
 func (s *shimImpl) GenerateTurnStream(req *agentv1.GenerateTurnStreamRequest, stream agentv1.AgentService_GenerateTurnStreamServer) error {
 	if s.behavior == "crash-mid-stream" {
 		_ = stream.Send(&agentv1.GenerateTurnStreamResponse{Text: "chunk 1"})
