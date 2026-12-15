@@ -81,7 +81,7 @@ func TestAgentCancelCmd_BridgedRunningTurnStops(t *testing.T) {
 	// its PID; the next cancel finds it and SIGTERMs it.
 	prompt := exec.Command(bin, "--ws", wsDir, "agent", agentID, "prompt", "go")
 	prompt.Dir = wsDir
-	var promptOut bytes.Buffer
+	var promptOut safeBuffer
 	prompt.Stdout = &promptOut
 	prompt.Stderr = &promptOut
 	if err := prompt.Start(); err != nil {
@@ -349,7 +349,7 @@ func TestAgentCancelCmd_BridgedBridgeLockReached(t *testing.T) {
 	bin := getWackypubBin(t)
 	prompt := exec.Command(bin, "--ws", wsDir, "agent", agentID, "prompt", "go")
 	prompt.Dir = wsDir
-	var promptOut bytes.Buffer
+	var promptOut safeBuffer
 	prompt.Stdout = &promptOut
 	prompt.Stderr = &promptOut
 	if err := prompt.Start(); err != nil {
