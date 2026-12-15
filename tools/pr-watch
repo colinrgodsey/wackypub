@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""pr-watch: poll GitHub for PR events and exit when there are new ones."""
+import argparse, json, os, sys, time, urllib.error, urllib.request
+
+ME_DEFAULT = "DranboFieldston"
+
+def fetch(args, path, etags, token):
+    url = args.api_base.rstrip("/") + path
+    req = urllib.request.Request(url)
+    if token:
+        req.add_header("Authorization", "Bearer " + token)
+    et = etags.get(path)
+    if et:
+        req.add_header("If-None-Match", et)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            etags[path] = r.headers.get("ETag", "")
+            return json.loads(r.read().decode() or "null")
+    except urllib.error.HTTPError as e:
+        if e.code == 304:
+            return None
+        if e.code in (403, 429):
+            reset = e.headers.get("X-RateLimit-Reset") or e.headers.get("Retry-After")
+            wait = 30
+            if reset:
+                try:
+                    wait = max(1, int(reset) - int(time.time()))
+                except ValueError:
+                    wait = 30
+            time.sleep(min(wait, 60))
+            raise
+        raise
+
+def load_token(args):
+	if args.token_file:
+		st = os.stat(args.token_file)
+		if st.st_mode & 0o077:
+			print("pr-watch: token file must be 0600", file=sys.stderr)
+			sys.exit(4)
+		with open(args.token_file) as f:
+			return f.read().strip()
+	import subprocess
+	try:
+		out = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True)
+	except OSError:
+		return ""
+	return out.stdout.strip() if out.returncode == 0 else ""
+
+def event_line(repo, num, pr, kind, who, body, args):
+    if len(body) > 2000:
+        name = "pr-watch-%s-%d.txt" % (repo.replace("/", "-"), num)
+        with open(os.path.join(args.scratch_dir, name), "w") as f:
+            f.write(body)
+        body = "[full body in " + name + "]"
+    return "%s PR #%d %s by %s: %s | %s" % (repo, num, kind, who, pr["title"], body.replace("\n", " ")[:200])
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--repos", default="colinrgodsey/wackypub,colinrgodsey/wackyacp,colinrgodsey/wackyproc")
+    ap.add_argument("--state", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".pr-watch", "state.json"))
+    ap.add_argument("--interval", type=int, default=60)
+    ap.add_argument("--idle-exit", type=int, default=21600)
+    ap.add_argument("--api-base", default="https://api.github.com")
+    ap.add_argument("--token-file", default="")
+    ap.add_argument("--max-failures", type=int, default=5)
+    ap.add_argument("--scratch-dir", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".pr-watch"))
+    args = ap.parse_args()
+
+    os.makedirs(os.path.dirname(args.state), exist_ok=True)
+    lock = args.state + ".lock"
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+    except FileExistsError:
+        print("pr-watch: another instance holds the lock", file=sys.stderr)
+        return 3
+    import atexit
+    atexit.register(lambda: os.path.exists(lock) and os.remove(lock))
+
+    token = load_token(args)
+    etags, state = {}, {}
+    if os.path.exists(args.state):
+        with open(args.state) as f:
+            state = json.load(f)
+    me = state.get("me", ME_DEFAULT)
+    seen = state.setdefault("seen", {})
+    failures = 0
+    start = time.time()
+
+    def save():
+        tmp = args.state + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(state, f)
+        os.replace(tmp, args.state)
+
+    while True:
+        lines = []
+        for repo in args.repos.split(","):
+            repo = repo.strip()
+            if not repo:
+                continue
+            try:
+                pulls = fetch(args, "/repos/%s/pulls?state=open" % repo, etags, token)
+                if pulls is None:
+                    pulls = []
+                for pr in pulls:
+                    num = pr["number"]
+                    head = pr["head"]["sha"]
+                    key = repo + "#" + str(num)
+                    ks = seen.setdefault(key, {})
+                    if pr["user"]["login"] == me and "opened" not in ks:
+                        ks["opened"] = 1
+                        lines.append("%s PR #%d opened by us: %s" % (repo, num, pr["title"]))
+                    if ks.get("head") and ks["head"] != head and pr["user"]["login"] != me:
+                        lines.append("%s PR #%d new head %s" % (repo, num, head))
+                    ks["head"] = head
+                    if pr.get("merged") or pr["state"] == "closed":
+                        if ks.get("pr_state") != "closed":
+                            ks["pr_state"] = "closed"
+                            lines.append("%s PR #%d %s" % (repo, num, "merged" if pr.get("merged") else "closed"))
+                    for c in fetch(args, "/repos/%s/issues/%d/comments" % (repo, num), etags, token) or []:
+                        if c["user"]["login"] != me and c["id"] > ks.get("comments", 0):
+                            ks["comments"] = c["id"]
+                            lines.append(event_line(repo, num, pr, "comment", c["user"]["login"], c["body"], args))
+                    for rv in fetch(args, "/repos/%s/pulls/%d/reviews" % (repo, num), etags, token) or []:
+                        if rv["user"]["login"] != me and rv["id"] > ks.get("reviews", 0):
+                            ks["reviews"] = rv["id"]
+                            lines.append(event_line(repo, num, pr, "review " + rv["state"], rv["user"]["login"], rv.get("body") or "", args))
+                    for cr in fetch(args, "/repos/%s/commits/%s/check-runs" % (repo, head), etags, token) or []:
+                        name = cr["name"]
+                        if cr["status"] == "completed":
+                            prev = ks.get("checks", {}).get(name)
+                            if prev != head + ":" + cr["conclusion"]:
+                                ks.setdefault("checks", {})[name] = head + ":" + cr["conclusion"]
+                                lines.append("%s PR #%d check %s: %s %s" % (repo, num, name, cr["conclusion"], cr.get("html_url", "")))
+                failures = 0
+            except Exception as e:
+                failures += 1
+                if failures >= args.max_failures:
+                    print("pr-watch: %d consecutive API failures: %s" % (failures, e), file=sys.stderr)
+                    return 1
+        if lines:
+            print("\n".join(lines))
+            save()
+            return 0
+        save()
+        if time.time() - start > args.idle_exit:
+            print("no new PR events")
+            return 0
+        time.sleep(args.interval)
+
+if __name__ == "__main__":
+    sys.exit(main())
