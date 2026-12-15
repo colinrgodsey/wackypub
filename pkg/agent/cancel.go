@@ -29,13 +29,6 @@ const (
 // running turn records the holder PID for exactly this diagnostic.
 const sessionLockFileName = "session.lock"
 
-// bridgeLockFileName is the flock wackyacp's bridge process takes on the agent
-// folder for the whole lifetime of a bridged turn (internal/session.AcquireLock).
-// The bridge, not the dispatching CLI, is the process that runs the harness turn;
-// its lock carries no PID hint, so the holder is found through the kernel
-// /proc/locks view instead.
-const bridgeLockFileName = "acp-session.lock"
-
 // TurnCancellation reports which turn a cancellation request reached.
 type TurnCancellation struct {
 	AgentID string
@@ -96,13 +89,28 @@ func (s *AgentSDK) CancelAgentTurn(agentID string) (TurnCancellation, error) {
 
 	agentDir := s.AgentDir(agentID)
 
+	manifest, err := LoadRemoteManifest(s.WorkspaceDir)
+	if err != nil {
+		return TurnCancellation{}, fmt.Errorf("loading REMOTE_MANIFEST: %w", err)
+	}
+	route, bridged := manifest.Lookup(agentID)
+
 	holder, err := sessionLockHolder(agentDir)
 	if err != nil {
 		return TurnCancellation{}, err
 	}
 	if holder.held {
-		if !holder.recognized {
-			return TurnCancellation{AgentID: agentID}, fmt.Errorf("refusing to cancel agent %q: its session lock is held by pid %d (%s), which is not a wackypub process - inspect it with `wackypub workspace locks` before signalling it by hand",
+		// The D121 contract: whoever runs a bridged turn holds the agent's
+		// session.lock with its PID, and cancel knows only that file. For a
+		// bridged agent the holder is the wackyacp bridge process; accept it as
+		// a cancel target by matching the configured route binary (no other
+		// lock file is consulted).
+		recognized := holder.recognized
+		if !recognized && bridged {
+			recognized = processMatchesRoute(holder.pid, route)
+		}
+		if !recognized {
+			return TurnCancellation{AgentID: agentID}, fmt.Errorf("refusing to cancel agent %q: its session lock is held by pid %d (%s), which is not a wackypub/wackyacp process - inspect it with `wackypub workspace locks` before signalling it by hand",
 				agentID, holder.pid, holder.program)
 		}
 		if err := syscall.Kill(holder.pid, syscall.SIGTERM); err != nil {
@@ -111,56 +119,42 @@ func (s *AgentSDK) CancelAgentTurn(agentID string) (TurnCancellation, error) {
 		return TurnCancellation{AgentID: agentID, Scope: CancelScopeExternalProcess, PID: holder.pid, Program: holder.program}, nil
 	}
 
-	// A bridged turn lives in the wackyacp bridge process, not in the
-	// dispatching CLI: the CLI holds the agent's session.lock only while its
-	// D112 stream is open, and can release it early (async dispatch, a dying
-	// wrapper) while the harness turn keeps running. The thing that holds the
-	// turn for its whole lifetime is the bridge's flock on acp-session.lock.
-	// That lock carries no PID hint, so recover the holder from the kernel
-	// /proc/locks view - the same evidence the lock-wait path uses.
-	manifest, err := LoadRemoteManifest(s.WorkspaceDir)
-	if err != nil {
-		return TurnCancellation{}, fmt.Errorf("loading REMOTE_MANIFEST: %w", err)
-	}
-	if route, bridged := manifest.Lookup(agentID); bridged {
-		// The turn's true owner may live in the route's own agent folder
-		// (wackyacp --agent-folder) rather than in this process's view of the
-		// workspace: a cancel resolved from a different cwd/A2A context can
-		// see an empty session.lock while the bridge is mid-turn elsewhere.
-		// Probe every candidate lock location, then the kernel flock holder of
-		// each, and signal the one that matches the configured bridge exe.
-		for _, probe := range bridgedCancelProbes(agentDir, route) {
-			bridgePid := holderPIDFromProcLocks(probe)
-			if bridgePid <= 0 {
+	// No holder on the locally resolved session.lock. Per D121 the bridge
+	// (turn runner) holds the agent's own session.lock for the whole turn; if
+	// the manifest route names an --agent-folder, that folder's session.lock is
+	// the same contract file and the kernel /proc/locks view recovers the flock
+	// holder even when the hint was truncated (Release truncates the hint
+	// before unlocking, which is what the NUC live-check saw).
+	if bridged {
+		for _, probe := range sessionLockProbes(agentDir, route) {
+			pid := holderPIDFromProcLocks(probe)
+			if pid <= 0 {
 				continue
 			}
-			if !processMatchesRoute(bridgePid, route) {
-				return TurnCancellation{AgentID: agentID}, fmt.Errorf("refusing to cancel agent %q: its bridge lock is held by pid %d (%s), which is not the configured bridge (%s) - inspect it with `wackypub workspace locks` before signalling it by hand",
-					agentID, bridgePid, processProgramName(bridgePid), route.Command)
+			if !processIsCancelTarget(pid) && !processMatchesRoute(pid, route) {
+				return TurnCancellation{AgentID: agentID}, fmt.Errorf("refusing to cancel agent %q: its session lock is held by pid %d (%s), which is not a wackypub/wackyacp process - inspect it with `wackypub workspace locks` before signalling it by hand",
+					agentID, pid, processProgramName(pid))
 			}
-			if err := syscall.Kill(bridgePid, syscall.SIGTERM); err != nil {
-				return TurnCancellation{AgentID: agentID}, fmt.Errorf("failed to send SIGTERM to pid %d serving agent %q's bridge: %w", bridgePid, agentID, err)
+			if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+				return TurnCancellation{AgentID: agentID}, fmt.Errorf("failed to send SIGTERM to pid %d serving agent %q's bridge: %w", pid, agentID, err)
 			}
-			return TurnCancellation{AgentID: agentID, Scope: CancelScopeExternalProcess, PID: bridgePid, Program: processProgramName(bridgePid)}, nil
+			return TurnCancellation{AgentID: agentID, Scope: CancelScopeExternalProcess, PID: pid, Program: processProgramName(pid)}, nil
 		}
 	}
 
 	return TurnCancellation{AgentID: agentID}, fmt.Errorf("no in-flight turn for agent %q (%s)", agentID, holder.detail())
 }
 
-// bridgedCancelProbes returns the lock files a bridged turn's owner may hold:
-// the bridge lock beside the locally resolved agent dir, plus - when the
-// manifest route names an --agent-folder - both the session and bridge locks
-// inside that folder. The kernel /proc/locks view is read for each candidate.
-func bridgedCancelProbes(agentDir string, route RemoteRoute) []string {
-	probes := []string{filepath.Join(agentDir, bridgeLockFileName)}
+// sessionLockProbes returns session.lock locations a bridged turn's owner may
+// hold: the locally resolved agent dir, plus - when the manifest route names an
+// --agent-folder - that folder's session.lock. All are the same contract lock
+// file; D121 forbids naming any other lock file here.
+func sessionLockProbes(agentDir string, route RemoteRoute) []string {
+	probes := []string{filepath.Join(agentDir, sessionLockFileName)}
 	for i, a := range route.Args {
 		if a == "--agent-folder" && i+1 < len(route.Args) {
 			folder := route.Args[i+1]
-			probes = append(probes,
-				filepath.Join(folder, bridgeLockFileName),
-				filepath.Join(folder, sessionLockFileName),
-			)
+			probes = append(probes, filepath.Join(folder, sessionLockFileName))
 		}
 	}
 	return probes

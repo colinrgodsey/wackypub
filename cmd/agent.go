@@ -61,21 +61,31 @@ func newSDK(wsDir string) *adkAgent.AgentSDK {
 	return sdk
 }
 
+// bridgeHoldsSessionLock reports whether the manifest route's bridge process is
+// the wackyacp harness bridge, which under the D121 contract holds the agent's
+// own session.lock (with its PID) for the whole turn. The dispatching CLI must
+// NOT take that lock for such routes - holding it in a wrapper that may return
+// early (async dispatch, agent-turn tool wrapper) while the harness bridge
+// keeps the turn running was the NUC live-check failure. Other bridges (e.g.
+// tcp-bridge) run no turn locally: the CLI is the local owner and holds the
+// lock for the whole stream, as it always has.
+func bridgeHoldsSessionLock(route adkAgent.RemoteRoute) bool {
+	return filepath.Base(strings.TrimSpace(route.Command)) == "wackyacp"
+}
+
 // holdBridgedTurnLock takes the agent's session lock for the duration of a
-// bridged turn, when the agent is routed through REMOTE_MANIFEST. A manifest
-// route starts a fresh bridge process per dispatch, so the turn actually runs
-// in the bridge spawned from THIS process; a separate cancel must be able to
-// find and stop it. The lock records this process's PID in the file, so the
-// existing CancelAgentTurn SIGTERM path (sessionLockHolder -> SIGTERM) reaches
-// exactly the dispatching process holding the D112 stream. Its signal context
-// cancels, the stream context ends, and the bridge observes the cancellation
-// and stops the harness turn.
+// bridged turn when the local CLI is the turn's local owner (any bridge other
+// than the wackyacp harness bridge, which holds it itself per D121). The lock
+// records this process's PID so the existing CancelAgentTurn SIGTERM path
+// (sessionLockHolder -> SIGTERM) reaches exactly the process holding the D112
+// stream.
 func holdBridgedTurnLock(ctx context.Context, sdk *adkAgent.AgentSDK, agentID string) (*adkAgent.SessionLock, error) {
 	manifest, err := adkAgent.LoadRemoteManifest(sdk.WorkspaceDir)
 	if err != nil {
 		return nil, fmt.Errorf("loading REMOTE_MANIFEST: %w", err)
 	}
-	if _, bridged := manifest.Lookup(agentID); !bridged {
+	route, bridged := manifest.Lookup(agentID)
+	if !bridged || bridgeHoldsSessionLock(route) {
 		return nil, nil
 	}
 	lock, err := adkAgent.AcquireSessionLockContext(ctx, sdk.AgentDir(agentID))
