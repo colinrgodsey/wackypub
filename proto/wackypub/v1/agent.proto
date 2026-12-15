@@ -311,6 +311,11 @@ message ReadSessionRequest {
   // workspace_dir is the filesystem path to the workspace root containing the agent.
   // When empty, the SDK's configured default workspace directory is used.
   string workspace_dir = 2;
+
+  // after_seq restricts the response to turns with a strictly greater seq, so a
+  // client can fetch only the delta since its last-synced cursor. Zero (the
+  // default) returns the whole session, as before.
+  int64 after_seq = 3;
 }
 
 // ReadSessionResponse contains the parsed conversation turns from session.jsonl.
