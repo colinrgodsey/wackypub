@@ -418,7 +418,11 @@ type ReadSessionRequest struct {
 	AgentId string `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
 	// workspace_dir is the filesystem path to the workspace root containing the agent.
 	// When empty, the SDK's configured default workspace directory is used.
-	WorkspaceDir  string `protobuf:"bytes,2,opt,name=workspace_dir,json=workspaceDir,proto3" json:"workspace_dir,omitempty"`
+	WorkspaceDir string `protobuf:"bytes,2,opt,name=workspace_dir,json=workspaceDir,proto3" json:"workspace_dir,omitempty"`
+	// after_seq restricts the response to turns with a strictly greater seq, so a
+	// client can fetch only the delta since its last-synced cursor. Zero (the
+	// default) returns the whole session, as before.
+	AfterSeq      int64 `protobuf:"varint,3,opt,name=after_seq,json=afterSeq,proto3" json:"after_seq,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -465,6 +469,13 @@ func (x *ReadSessionRequest) GetWorkspaceDir() string {
 		return x.WorkspaceDir
 	}
 	return ""
+}
+
+func (x *ReadSessionRequest) GetAfterSeq() int64 {
+	if x != nil {
+		return x.AfterSeq
+	}
+	return 0
 }
 
 // ReadSessionResponse contains the parsed conversation turns from session.jsonl.
@@ -5212,10 +5223,11 @@ const file_agent_proto_rawDesc = "" +
 	"\x0eshadowed_tools\x18\x14 \x03(\tR\rshadowedTools\x12*\n" +
 	"\x11skills_dir_exists\x18\x15 \x01(\bR\x0fskillsDirExists\x12+\n" +
 	"\x11discovered_skills\x18\x16 \x03(\tR\x10discoveredSkills\x12'\n" +
-	"\x0fshadowed_skills\x18\x17 \x03(\tR\x0eshadowedSkillsJ\x04\b\f\x10\rR\x0eruntime_config\"T\n" +
+	"\x0fshadowed_skills\x18\x17 \x03(\tR\x0eshadowedSkillsJ\x04\b\f\x10\rR\x0eruntime_config\"q\n" +
 	"\x12ReadSessionRequest\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12#\n" +
-	"\rworkspace_dir\x18\x02 \x01(\tR\fworkspaceDir\"K\n" +
+	"\rworkspace_dir\x18\x02 \x01(\tR\fworkspaceDir\x12\x1b\n" +
+	"\tafter_seq\x18\x03 \x01(\x03R\bafterSeq\"K\n" +
 	"\x13ReadSessionResponse\x124\n" +
 	"\x05turns\x18\x01 \x03(\v2\x1e.wackypub.agent.v1.SessionTurnR\x05turns\"\x90\x01\n" +
 	"\vSessionTurn\x12\x12\n" +

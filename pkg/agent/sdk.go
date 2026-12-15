@@ -1619,6 +1619,18 @@ func (s *AgentSDK) ReadSession(ctx context.Context, req *agentv1.ReadSessionRequ
 	if err != nil {
 		return nil, err
 	}
+	// Incremental read: clients pass the seq of their newest synced turn and get
+	// only what is newer, keeping sync traffic proportional to the delta instead
+	// of the whole (often image-heavy) session.
+	if after := req.GetAfterSeq(); after > 0 {
+		kept := turns[:0]
+		for _, t := range turns {
+			if t.Seq > after {
+				kept = append(kept, t)
+			}
+		}
+		turns = kept
+	}
 
 	var protoTurns []*agentv1.SessionTurn
 	for _, t := range turns {
