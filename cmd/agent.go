@@ -61,6 +61,30 @@ func newSDK(wsDir string) *adkAgent.AgentSDK {
 	return sdk
 }
 
+// holdBridgedTurnLock takes the agent's session lock for the duration of a
+// bridged turn, when the agent is routed through REMOTE_MANIFEST. A manifest
+// route starts a fresh bridge process per dispatch, so the turn actually runs
+// in the bridge spawned from THIS process; a separate cancel must be able to
+// find and stop it. The lock records this process's PID in the file, so the
+// existing CancelAgentTurn SIGTERM path (sessionLockHolder -> SIGTERM) reaches
+// exactly the dispatching process holding the D112 stream. Its signal context
+// cancels, the stream context ends, and the bridge observes the cancellation
+// and stops the harness turn.
+func holdBridgedTurnLock(ctx context.Context, sdk *adkAgent.AgentSDK, agentID string) (*adkAgent.SessionLock, error) {
+	manifest, err := adkAgent.LoadRemoteManifest(sdk.WorkspaceDir)
+	if err != nil {
+		return nil, fmt.Errorf("loading REMOTE_MANIFEST: %w", err)
+	}
+	if _, bridged := manifest.Lookup(agentID); !bridged {
+		return nil, nil
+	}
+	lock, err := adkAgent.AcquireSessionLockContext(ctx, sdk.AgentDir(agentID))
+	if err != nil {
+		return nil, err
+	}
+	return lock, nil
+}
+
 // generateTurnStreamProto drives the D112 Phase 2 streaming RPC for a continue-only turn
 // (AgentClient.GenerateTurnStream) and returns an iterator of text chunks for the CLI loop.
 func generateTurnStreamProto(sdk *adkAgent.AgentSDK, ctx context.Context, agentID string) iter.Seq2[string, error] {
@@ -71,6 +95,15 @@ func generateTurnStreamProto(sdk *adkAgent.AgentSDK, ctx context.Context, agentI
 			return
 		}
 		defer cleanup()
+
+		lock, err := holdBridgedTurnLock(ctx, sdk, agentID)
+		if err != nil {
+			yield("", err)
+			return
+		}
+		if lock != nil {
+			defer lock.Release()
+		}
 
 		stream, err := client.GenerateTurnStream(ctx, &agentv1.GenerateTurnStreamRequest{
 			AgentId:      agentID,
@@ -104,6 +137,15 @@ func addAndGenerateTurnStreamProto(sdk *adkAgent.AgentSDK, ctx context.Context, 
 			return
 		}
 		defer cleanup()
+
+		lock, err := holdBridgedTurnLock(ctx, sdk, agentID)
+		if err != nil {
+			yield("", err)
+			return
+		}
+		if lock != nil {
+			defer lock.Release()
+		}
 
 		req := &agentv1.AddAndGenerateTurnStreamRequest{
 			AgentId:      agentID,
@@ -713,6 +755,14 @@ each session has been quiet.`,
 			return fmt.Errorf("agent_id is required. Usage: wackypub agent <agent_id> cancel")
 		}
 
+		// Native and bridged agents cancel through the same path: a bridged turn
+		// holds this agent's session lock (see the turn stream helpers), so the
+		// lock records the PID of the process running the turn and the SIGTERM
+		// branch below reaches exactly that process. Its signal context cancels,
+		// the D112 stream context ends, and the bridge observes the cancellation
+		// and stops the harness turn. The route itself is never dialed for the
+		// cancel: a manifest route starts a fresh bridge process per dispatch,
+		// which has no turn of its own to cancel.
 		result, err := sdk.CancelAgentTurn(agentID)
 		if err != nil {
 			return err

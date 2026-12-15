@@ -82,6 +82,13 @@ func (s *shimImpl) GenerateTurnStream(req *agentv1.GenerateTurnStreamRequest, st
 }
 
 func (s *shimImpl) AddAndGenerateTurnStream(req *agentv1.AddAndGenerateTurnStreamRequest, stream agentv1.AgentService_AddAndGenerateTurnStreamServer) error {
+	if s.behavior == "block-until-cancel" {
+		// Turn is "running": hold the stream open until the client's context
+		// ends (the dispatching CLI is SIGTERMed by a cancel), then return
+		// cleanly so the bridge process exits.
+		<-stream.Context().Done()
+		return nil
+	}
 	return stream.Send(&agentv1.AddAndGenerateTurnStreamResponse{Text: "echo: " + req.GetUserMessage()})
 }
 
