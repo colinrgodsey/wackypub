@@ -56,10 +56,6 @@ func (s *shimImpl) GenerateTurn(ctx context.Context, req *agentv1.GenerateTurnRe
 	}, nil
 }
 
-func (s *shimImpl) CancelTurn(ctx context.Context, req *agentv1.CancelTurnRequest) (*agentv1.CancelTurnResponse, error) {
-	return &agentv1.CancelTurnResponse{}, nil
-}
-
 func (s *shimImpl) GenerateTurnStream(req *agentv1.GenerateTurnStreamRequest, stream agentv1.AgentService_GenerateTurnStreamServer) error {
 	if s.behavior == "crash-mid-stream" {
 		_ = stream.Send(&agentv1.GenerateTurnStreamResponse{Text: "chunk 1"})
@@ -86,6 +82,13 @@ func (s *shimImpl) GenerateTurnStream(req *agentv1.GenerateTurnStreamRequest, st
 }
 
 func (s *shimImpl) AddAndGenerateTurnStream(req *agentv1.AddAndGenerateTurnStreamRequest, stream agentv1.AgentService_AddAndGenerateTurnStreamServer) error {
+	if s.behavior == "block-until-cancel" {
+		// Turn is "running": hold the stream open until the client's context
+		// ends (the dispatching CLI is SIGTERMed by a cancel), then return
+		// cleanly so the bridge process exits.
+		<-stream.Context().Done()
+		return nil
+	}
 	return stream.Send(&agentv1.AddAndGenerateTurnStreamResponse{Text: "echo: " + req.GetUserMessage()})
 }
 
