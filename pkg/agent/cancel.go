@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -86,21 +87,77 @@ func (s *AgentSDK) CancelAgentTurn(agentID string) (TurnCancellation, error) {
 		return TurnCancellation{AgentID: agentID, Scope: CancelScopeInProcess}, nil
 	}
 
-	holder, err := sessionLockHolder(s.AgentDir(agentID))
+	agentDir := s.AgentDir(agentID)
+
+	manifest, err := LoadRemoteManifest(s.WorkspaceDir)
+	if err != nil {
+		return TurnCancellation{}, fmt.Errorf("loading REMOTE_MANIFEST: %w", err)
+	}
+	route, bridged := manifest.Lookup(agentID)
+
+	holder, err := sessionLockHolder(agentDir)
 	if err != nil {
 		return TurnCancellation{}, err
 	}
-	if !holder.held {
-		return TurnCancellation{AgentID: agentID}, fmt.Errorf("no in-flight turn for agent %q (%s)", agentID, holder.detail())
+	if holder.held {
+		// The D121 contract: whoever runs a bridged turn holds the agent's
+		// session.lock with its PID, and cancel knows only that file. For a
+		// bridged agent the holder is the wackyacp bridge process; accept it as
+		// a cancel target by matching the configured route binary (no other
+		// lock file is consulted).
+		recognized := holder.recognized
+		if !recognized && bridged {
+			recognized = processMatchesRoute(holder.pid, route)
+		}
+		if !recognized {
+			return TurnCancellation{AgentID: agentID}, fmt.Errorf("refusing to cancel agent %q: its session lock is held by pid %d (%s), which is not a wackypub/wackyacp process - inspect it with `wackypub workspace locks` before signalling it by hand",
+				agentID, holder.pid, holder.program)
+		}
+		if err := syscall.Kill(holder.pid, syscall.SIGTERM); err != nil {
+			return TurnCancellation{AgentID: agentID}, fmt.Errorf("failed to send SIGTERM to pid %d holding agent %q's session lock: %w", holder.pid, agentID, err)
+		}
+		return TurnCancellation{AgentID: agentID, Scope: CancelScopeExternalProcess, PID: holder.pid, Program: holder.program}, nil
 	}
-	if !holder.recognized {
-		return TurnCancellation{AgentID: agentID}, fmt.Errorf("refusing to cancel agent %q: its session lock is held by pid %d (%s), which is not a wackypub process - inspect it with `wackypub workspace locks` before signalling it by hand",
-			agentID, holder.pid, holder.program)
+
+	// No holder on the locally resolved session.lock. Per D121 the bridge
+	// (turn runner) holds the agent's own session.lock for the whole turn; if
+	// the manifest route names an --agent-folder, that folder's session.lock is
+	// the same contract file and the kernel /proc/locks view recovers the flock
+	// holder even when the hint was truncated (Release truncates the hint
+	// before unlocking, which is what the NUC live-check saw).
+	if bridged {
+		for _, probe := range sessionLockProbes(agentDir, route) {
+			pid := holderPIDFromProcLocks(probe)
+			if pid <= 0 {
+				continue
+			}
+			if !processIsCancelTarget(pid) && !processMatchesRoute(pid, route) {
+				return TurnCancellation{AgentID: agentID}, fmt.Errorf("refusing to cancel agent %q: its session lock is held by pid %d (%s), which is not a wackypub/wackyacp process - inspect it with `wackypub workspace locks` before signalling it by hand",
+					agentID, pid, processProgramName(pid))
+			}
+			if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+				return TurnCancellation{AgentID: agentID}, fmt.Errorf("failed to send SIGTERM to pid %d serving agent %q's bridge: %w", pid, agentID, err)
+			}
+			return TurnCancellation{AgentID: agentID, Scope: CancelScopeExternalProcess, PID: pid, Program: processProgramName(pid)}, nil
+		}
 	}
-	if err := syscall.Kill(holder.pid, syscall.SIGTERM); err != nil {
-		return TurnCancellation{AgentID: agentID}, fmt.Errorf("failed to send SIGTERM to pid %d holding agent %q's session lock: %w", holder.pid, agentID, err)
+
+	return TurnCancellation{AgentID: agentID}, fmt.Errorf("no in-flight turn for agent %q (%s)", agentID, holder.detail())
+}
+
+// sessionLockProbes returns session.lock locations a bridged turn's owner may
+// hold: the locally resolved agent dir, plus - when the manifest route names an
+// --agent-folder - that folder's session.lock. All are the same contract lock
+// file; D121 forbids naming any other lock file here.
+func sessionLockProbes(agentDir string, route RemoteRoute) []string {
+	probes := []string{filepath.Join(agentDir, sessionLockFileName)}
+	for i, a := range route.Args {
+		if a == "--agent-folder" && i+1 < len(route.Args) {
+			folder := route.Args[i+1]
+			probes = append(probes, filepath.Join(folder, sessionLockFileName))
+		}
 	}
-	return TurnCancellation{AgentID: agentID, Scope: CancelScopeExternalProcess, PID: holder.pid, Program: holder.program}, nil
+	return probes
 }
 
 // lockHolder is who currently holds an agent's session lock.
@@ -154,13 +211,24 @@ func sessionLockHolder(agentDir string) (lockHolder, error) {
 		return holder, fmt.Errorf("failed to read session lock in %s: %w", agentDir, err)
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil {
+	if err == nil {
+		holder.pid, holder.pidKnown = pid, true
+		holder.program = processProgramName(pid)
+		if holder.held {
+			holder.recognized = processIsCancelTarget(pid)
+		}
 		return holder, nil
 	}
-	holder.pid, holder.pidKnown = pid, true
-	holder.program = processProgramName(pid)
+	// The hint is empty or truncated (a Release leaves the file behind with
+	// no PID) while the flock may still be genuinely held. The kernel
+	// /proc/locks view names the real flock holder regardless of file
+	// content, so recover it instead of giving up with "no usable PID".
 	if holder.held {
-		holder.recognized = processIsCancelTarget(pid)
+		if kpid := holderPIDFromProcLocks(filepath.Join(agentDir, sessionLockFileName)); kpid > 0 {
+			holder.pid, holder.pidKnown = kpid, true
+			holder.program = processProgramName(kpid)
+			holder.recognized = processIsCancelTarget(kpid)
+		}
 	}
 	return holder, nil
 }
@@ -189,7 +257,12 @@ func processIsCancelTarget(pid int) bool {
 	if err != nil {
 		return false
 	}
-	if name := filepath.Base(exe); name == "wackypub" {
+	switch name := filepath.Base(exe); name {
+	case "wackypub", "wackyacp":
+		// wackyacp is the harness bridge: its bridge process traps SIGTERM
+		// (cmd/wackyacp/main.go signal.NotifyContext) and tears the harness
+		// turn down cleanly, so signalling it is the right cancel path for a
+		// bridged turn whose dispatching CLI is gone.
 		return true
 	}
 	self, err := os.Executable()
@@ -205,6 +278,37 @@ func processIsCancelTarget(pid int) bool {
 		return false
 	}
 	return exeResolved == selfResolved
+}
+
+// processMatchesRoute reports whether pid is running the executable named by a
+// REMOTE_MANIFEST route command (after PATH resolution and symlink
+// evaluation), or is a recognized wackypub/wackyacp process. This is the
+// bridge-holder gate: cancel only signals the process the manifest itself
+// configured to serve the agent's bridged turns.
+func processMatchesRoute(pid int, route RemoteRoute) bool {
+	if pid <= 0 {
+		return false
+	}
+	if processIsCancelTarget(pid) {
+		return true
+	}
+	exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+	if err != nil {
+		return false
+	}
+	routeExe, err := exec.LookPath(route.Command)
+	if err != nil {
+		routeExe = route.Command
+	}
+	routeExe, err = filepath.EvalSymlinks(routeExe)
+	if err != nil {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		return false
+	}
+	return resolved == routeExe
 }
 
 // processIsLive reports whether a process exists. Signal 0 runs the existence and

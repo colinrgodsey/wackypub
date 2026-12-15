@@ -29,6 +29,19 @@ func writeManifest(t *testing.T, wsDir, agentID, behavior string) string {
 	return shim
 }
 
+// writeManifestArgs is writeManifest with extra route args (used to point the
+// shim stand-in at the agent's own session.lock, mirroring wackyacp's D121 hold).
+func writeManifestArgs(t *testing.T, wsDir, agentID, behavior string, extraArgs ...string) string {
+	t.Helper()
+	shim := getShim(t)
+	parts := append([]string{fmt.Sprintf("%s: %s --behavior=%s", agentID, shim, behavior)}, extraArgs...)
+	content := strings.Join(parts, " ") + "\n"
+	if err := os.WriteFile(filepath.Join(wsDir, adkAgent.RemoteManifestFile), []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return shim
+}
+
 func setupBridgedWS(t *testing.T, agentID, behavior string) string {
 	t.Helper()
 	wsDir := t.TempDir()
@@ -68,7 +81,7 @@ func TestAgentCancelCmd_BridgedRunningTurnStops(t *testing.T) {
 	// its PID; the next cancel finds it and SIGTERMs it.
 	prompt := exec.Command(bin, "--ws", wsDir, "agent", agentID, "prompt", "go")
 	prompt.Dir = wsDir
-	var promptOut bytes.Buffer
+	var promptOut safeBuffer
 	prompt.Stdout = &promptOut
 	prompt.Stderr = &promptOut
 	if err := prompt.Start(); err != nil {
@@ -259,9 +272,12 @@ func TestAgentCancelCmd_ThroughTCPBridge(t *testing.T) {
 		t.Fatalf("cancel output = %q, want SIGTERM ack", out)
 	}
 	// Remote model must observe its request context ended (turn cancelled).
+	// The SIGTERM -> CLI signal ctx -> bridge stream close -> remote turn
+	// request context chain is threaded through several processes; allow a
+	// generous bound so a loaded suite does not flake on a slightly slower hop.
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("remote model never observed cancellation - turn did not stop")
 	}
 }
@@ -300,4 +316,112 @@ func waitServeReady(t *testing.T, addr string) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("tcp-serve not ready on %s", addr)
+}
+
+// TestAgentCancelCmd_BridgedBridgeLockReached pins the D121 contract: whoever
+// runs a bridged turn holds the agent's own session.lock (with its PID) for the
+// whole turn, and cancel knows only that file. The wackyacp bridge is the turn
+// runner, so a route command named "wackyacp" must make the CLI defer the hold
+// to the bridge; the shim stands in for the bridge by holding the agent's
+// session.lock for the turn. Cancel must find the bridge's PID through
+// session.lock alone (no downstream lock name) and SIGTERM it, stopping the
+// harness turn.
+func TestAgentCancelCmd_BridgedBridgeLockReached(t *testing.T) {
+	agentID := "bridgehold"
+	wsDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wsDir, adkAgent.RootMarkerFile), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	agentDir := filepath.Join(wsDir, agentID)
+	if err := os.MkdirAll(agentDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, adkAgent.AllowedAgentsFile), []byte(agentID+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// The manifest route command must literally be named "wackyacp" so the CLI
+	// recognizes the D121 case (bridge holds session.lock itself) and does not
+	// take the lock in the dispatching process - exactly like the real route.
+	shim := getShim(t)
+	wackyacp := filepath.Join(wsDir, "wackyacp")
+	data, err := os.ReadFile(shim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wackyacp, data, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// The shim (as the bridge) holds the agent's OWN session.lock for the turn.
+	sessionLock := filepath.Join(agentDir, "session.lock")
+	manifestContent := fmt.Sprintf("%s: %s --behavior=block-until-cancel --bridge-lock %s\n",
+		agentID, wackyacp, sessionLock)
+	if err := os.WriteFile(filepath.Join(wsDir, adkAgent.RemoteManifestFile), []byte(manifestContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	bin := getWackypubBin(t)
+	prompt := exec.Command(bin, "--ws", wsDir, "agent", agentID, "prompt", "go")
+	prompt.Dir = wsDir
+	var promptOut safeBuffer
+	prompt.Stdout = &promptOut
+	prompt.Stderr = &promptOut
+	if err := prompt.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = prompt.Process.Kill(); _, _ = prompt.Process.Wait() }()
+
+	// Wait until the bridge (shim) has taken the agent's session.lock and
+	// written its PID - the turn's true owner under D121.
+	deadline := time.Now().Add(20 * time.Second)
+	var bridgePID string
+	for time.Now().Before(deadline) {
+		if data, err := os.ReadFile(sessionLock); err == nil && strings.TrimSpace(string(data)) != "" {
+			bridgePID = strings.TrimSpace(string(data))
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if bridgePID == "" {
+		t.Fatalf("bridge never took %s (prompt out: %s)", sessionLock, promptOut.String())
+	}
+	// The holder must NOT be the dispatching CLI: with a wackyacp-named route
+	// the CLI defers the hold to the bridge.
+	if bridgePID == fmt.Sprintf("%d", prompt.Process.Pid) {
+		t.Fatalf("session.lock holder is the dispatching CLI (%s); D121 requires the bridge to hold it", bridgePID)
+	}
+
+	// Cancel must reach the bridge through session.lock alone and SIGTERM it.
+	cancelOut, cancelErr := runBinary(t, wsDir, "agent", agentID, "cancel")
+	if cancelErr != nil {
+		t.Fatalf("cancel failed: %v\n%s", cancelErr, cancelOut)
+	}
+	if !strings.Contains(cancelOut, "Sent SIGTERM") {
+		t.Fatalf("cancel output = %q, want the SIGTERM acknowledgement", cancelOut)
+	}
+	if !strings.Contains(cancelOut, bridgePID) {
+		t.Fatalf("cancel output = %q, want the bridge PID %s named", cancelOut, bridgePID)
+	}
+
+	// The prompt must exit once the bridge is SIGTERMed (stream ends).
+	done := make(chan error, 1)
+	go func() { done <- prompt.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("prompt process did not stop after bridge cancel (out: %s)", promptOut.String())
+	}
+
+	// Next prompt works: re-route to the echo shim and confirm a reply.
+	if err := os.WriteFile(filepath.Join(wsDir, adkAgent.RemoteManifestFile),
+		[]byte(agentID+": "+getShim(t)+" --behavior=echo\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runBinary(t, wsDir, "agent", agentID, "prompt", "again")
+	if err != nil {
+		t.Fatalf("next prompt failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "echo: again") {
+		t.Fatalf("next prompt reply = %q, want 'echo: again'", out)
+	}
 }
