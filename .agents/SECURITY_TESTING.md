@@ -95,3 +95,22 @@ pass yet.
 ## tcp-serve served-workspace boundary
 
 tcp-serve sets RoutingServer.Boundary, which makes the served workspace a real boundary: a non-empty WorkspaceDir that does not resolve to it is refused (InvalidArgument); agent_id must be a single clean segment contained in the workspace; CompactSession runtime_path must resolve inside it; scratchpad created_by is a bare token. stdio-serve leaves Boundary false so local harnesses (wackydiscord) keep passing their own path. Regression tests: pkg/agent/routing_server_boundary_test.go and routing_server_tcp_boundary_test.go.
+
+
+## tcp-serve bearer token secrecy
+
+tcp-serve reads its bearer token from `--token-file` (a 0600 file, which wins)
+or `WACKYPUB_SERVE_TOKEN`, then removes it from its own environment before
+anything else runs, so agent tool children and bridge processes built from
+`os.Environ` never inherit it. A token file other users can read (mode wider
+than 0600) is refused at startup before it is used.
+
+Covered by cmd/token_file_test.go:
+- TestServeTokenFile_GRPCAndFaces: `--token-file` (no env var) authenticates
+  the gRPC port, the HTTPS /v1/rpc face, and the WebSocket /v1/bridge face;
+  a caller without the token is Unauthenticated.
+- TestServeTokenFile_WorldReadableRefused: a 0644 token file is refused with a
+  clear message naming the mode.
+- TestResolveServeToken_UnsetsEnv: after resolving from either source the
+  parent environment no longer contains WACKYPUB_SERVE_TOKEN, and a child
+  spawned afterwards does not see it (checked with `env` from the child).
