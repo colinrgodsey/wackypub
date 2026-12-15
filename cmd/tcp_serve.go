@@ -43,6 +43,35 @@ import (
 // open to local processes - state the policy, don't surprise.
 const serveTokenEnv = "WACKYPUB_SERVE_TOKEN"
 
+// resolveServeToken resolves the bearer token for tcp-serve and removes it
+// from the process environment. --token-file wins over the environment,
+// exactly like tcp-bridge's tokenFor; a token file that other users can read
+// is refused outright (the secret outlives the process, 0600 is the only
+// acceptable mode). Whichever source supplied the token, it is unset right
+// after reading so agent tool children and bridge processes (built from
+// os.Environ in childEnv/bridgeEnv) never inherit it.
+func resolveServeToken(tokenFile string) (string, error) {
+	var token string
+	if tokenFile != "" {
+		info, err := os.Stat(tokenFile)
+		if err != nil {
+			return "", fmt.Errorf("token file: %w", err)
+		}
+		if m := info.Mode() & 0o044; m != 0 {
+			return "", fmt.Errorf("token file %s is readable by other users (mode 0%o); chmod it to 0600 before use", tokenFile, info.Mode())
+		}
+		b, err := os.ReadFile(tokenFile)
+		if err != nil {
+			return "", fmt.Errorf("reading token file: %w", err)
+		}
+		token = strings.TrimSpace(string(b))
+	} else {
+		token = os.Getenv(serveTokenEnv)
+	}
+	_ = os.Unsetenv(serveTokenEnv)
+	return token, nil
+}
+
 // isLoopback reports whether addr binds a loopback interface (127.0.0.0/8 or ::1).
 func isLoopback(addr string) bool {
 	host, _, err := net.SplitHostPort(addr)
@@ -118,9 +147,12 @@ resolved from the current directory the same way every other wackypub command
 resolves it (walk up for WACKYPUB_ROOT), so run this from the workspace root.
 
 Auth: bind loopback by default and remain open to local processes. Binding a
-non-loopback address REQUIRES WACKYPUB_SERVE_TOKEN; every RPC then carries
-a Bearer token. For remote access prefer an SSH tunnel (ssh -L) so the bearer
-token stays a fallback, not the perimeter.\n
+non-loopback address REQUIRES a bearer token; every RPC then carries it. The
+token comes from --token-file (a 0600 file, the file wins) or
+WACKYPUB_SERVE_TOKEN, never from an argument, and is removed from the
+environment right after it is read so agent tool children and bridge
+processes never inherit it. For remote access prefer an SSH tunnel (ssh -L)
+so the bearer token stays a fallback, not the perimeter.\n
 TLS: provide --tls-cert and --tls-key (a real cert pair) for an encrypted
 listener, or --tls-self-signed to generate an ECDSA P-256 certificate at
 startup (SANs bound to the listen address; the sha256 fingerprint is logged
@@ -146,9 +178,12 @@ apply to --listen only.`,
 			return fmt.Errorf("resolve workspace: %w", err)
 		}
 
-		token := os.Getenv(serveTokenEnv)
+		token, err := resolveServeToken(serveTokenFile)
+		if err != nil {
+			return err
+		}
 		if !isLoopback(listenAddr) && token == "" {
-			return fmt.Errorf("refusing to bind non-loopback %s without %s: remote serving requires a bearer token", listenAddr, serveTokenEnv)
+			return fmt.Errorf("refusing to bind non-loopback %s without %s or --token-file: remote serving requires a bearer token", listenAddr, serveTokenEnv)
 		}
 
 		sdk := adkAgent.NewSDK(wsDir)
@@ -273,11 +308,12 @@ apply to --listen only.`,
 }
 
 var (
-	listenAddr    string
-	wsListenAddr  string
-	tlsCertPath   string
-	tlsKeyPath    string
-	tlsSelfSigned bool
+	listenAddr     string
+	wsListenAddr   string
+	serveTokenFile string
+	tlsCertPath    string
+	tlsKeyPath     string
+	tlsSelfSigned  bool
 	// tlsCertOut, when non-empty with tlsSelfSigned, writes the generated self-signed
 	// certificate (PEM) to this path so a client can pin it. The fingerprint is always
 	// logged at startup regardless.
@@ -291,6 +327,7 @@ var (
 func init() {
 	tcpServeCmd.Flags().StringVar(&listenAddr, "listen", "127.0.0.1:8423", "TCP listen address (loopback by default; non-loopback requires "+serveTokenEnv+")")
 	tcpServeCmd.Flags().StringVar(&wsListenAddr, "ws-listen", "", "also serve over WebSocket at "+wsBridgePath+" on this address, for a reverse proxy with TLS (always requires "+serveTokenEnv+")")
+	tcpServeCmd.Flags().StringVar(&serveTokenFile, "token-file", "", "file holding the bearer token; the file wins over "+serveTokenEnv+" and the variable is removed from the environment after reading. The file must not be readable by other users (mode 0600).")
 	tcpServeCmd.Flags().StringVar(&tlsCertPath, "tls-cert", "", "path to the TLS certificate (PEM); requires --tls-key")
 	tcpServeCmd.Flags().StringVar(&tlsKeyPath, "tls-key", "", "path to the TLS private key (PEM); requires --tls-cert")
 	tcpServeCmd.Flags().BoolVar(&tlsSelfSigned, "tls-self-signed", false, "generate an ECDSA P-256 self-signed certificate at startup bound to the listen addresses")
