@@ -1,13 +1,34 @@
 #!/usr/bin/env bash
-# Library: parse and validate <agent-workspace>/sandbox-mounts extra bind mounts.
-# Sourced by agent-sandbox.sh; defines functions only (no side effects on source).
-# Security boundary: an operator-controlled file widens what a sandboxed agent can
-# see on the host. Every line is validated - ownership, mode, same-path invariant,
-# existence, symlink resolution, and a deny-list - before it becomes a docker -v.
+# Library: parse and validate an operator-controlled sandbox-mounts config file
+# for extra bind mounts. Sourced by agent-sandbox.sh; defines functions only
+# (no side effects on source).
+# Security boundary: an operator-controlled file widens what a sandboxed agent
+# can see on the host. The config therefore lives in an operator-only config
+# directory ($XDG_CONFIG_HOME/wackypub/sandbox-mounts/<agent> by default, or a
+# path passed explicitly), NEVER inside any agent's workspace - the agent can
+# write its own folder, so a file there would let it grant itself mounts. Every
+# line is validated - ownership, mode, same-path invariant, existence, symlink
+# resolution, and a deny-list - before it becomes a docker -v.
 
-# sandbox_mounts_file <ws> - the per-agent config location.
+# sandbox_mounts_config_default <ws> - the operator config path for one agent:
+# $XDG_CONFIG_HOME/wackypub/sandbox-mounts/<agent>, where <agent> is the last
+# path segment of the agent's workspace directory. Falls back to
+# $HOME/.config/... when XDG_CONFIG_HOME is unset.
+sandbox_mounts_config_default() {
+  local base
+  base="${XDG_CONFIG_HOME:-$HOME/.config}/wackypub/sandbox-mounts"
+  printf '%s/%s\n' "$base" "$(basename "$1")"
+}
+
+# sandbox_mounts_file <ws> - the per-agent config path, honouring an explicit
+# agent-sandbox.sh --mounts-file override (SANDBOX_MOUNTS_FILE) if set.
 sandbox_mounts_file() {
-  printf '%s/sandbox-mounts\n' "$1"
+  local ws=$1
+  if [ -n "${SANDBOX_MOUNTS_FILE:-}" ]; then
+    printf '%s\n' "$SANDBOX_MOUNTS_FILE"
+  else
+    sandbox_mounts_config_default "$ws"
+  fi
 }
 
 # sandbox_mounts_validate_file <path> [<expected-owner-uid>] - refuse a config
@@ -82,10 +103,21 @@ sandbox_mount_denied() {
 # "host:container:mode" lines (same-path enforced, host path resolved through
 # symlinks). Exits non-zero with a clear message on the first refusal.
 sandbox_mounts_read() {
-  local ws file line host container mode resolved denied
+  local ws file line host container mode resolved denied file_resolved
   ws=$1
   file=$(sandbox_mounts_file "$ws")
-  [ -f "$file" ] || return 0
+  [ -e "$file" ] || return 0
+  if [ -L "$file" ] || [ -f "$file" ]; then
+    # The config must never sit inside an agent's workspace, even when
+    # pointed at explicitly: the agent can write its own folder, so a config
+    # there would let it grant itself mounts. Resolve symlinks first so a link
+    # into the workspace is caught too.
+    file_resolved=$(realpath -m "$file")
+    if path_is_prefix "$ws" "$file_resolved"; then
+      echo "agent-sandbox: refusing sandbox-mounts: config $file resolves to $file_resolved, inside the agent's own workspace ($ws) - it must live in an operator-only location" >&2
+      return 1
+    fi
+  fi
   sandbox_mounts_validate_file "$file" || return 1
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in

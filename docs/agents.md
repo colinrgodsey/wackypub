@@ -223,11 +223,14 @@ on both sides (no path translation): the agent's own `container-ws/` scratch spa
 same-path, so worktree `.git` pointers keep resolving - the workspace's shared `projects/`
 and `worktrees/` directories, if present. Everything else on the host, including other
 agents' folders, is invisible from inside the container. An operator may add extra mounts
-for one agent by creating a `sandbox-mounts` file inside that agent's workspace directory
-(one `host:container:mode` line per mount, same-path only, explicit `ro`/`rw`); the file is
-validated strictly - ownership, mode, reserved paths, Docker socket, the agent's own
-workspace, existence, and symlink resolution - before becoming a bind, and a missing file
-means today's behaviour. See `scripts/sandbox/README.md` for the full setup sequence and
+for one agent by creating a `sandbox-mounts` config file in an operator-only location -
+`$XDG_CONFIG_HOME/wackypub/sandbox-mounts/<agent>` by default, or `--mounts-file <path>`
+(one `host:container:mode` line per mount, same-path only, explicit `ro`/`rw`). The config
+must never sit inside an agent's workspace (the agent can write its own folder and could
+otherwise grant itself mounts), and it is validated strictly - ownership, mode, location,
+reserved paths, Docker socket, the agent's own workspace, existence, and symlink
+resolution - before becoming a bind; a missing file means today's behaviour. See
+`scripts/sandbox/README.md` for the full setup sequence and
 `skills/bashc/SKILL.md` for the agent-facing explanation (etiquette: own worktree only,
 `projects/` read-mostly, coordinator-side pushes - agents can make local commits in their
 own worktree since the same-path mount keeps the `.git` link intact, but credentials and

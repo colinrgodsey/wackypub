@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Usage: agent-sandbox.sh <workspace-path>
+# Usage: agent-sandbox.sh <workspace-path> [--mounts-file <path>]
 # Creates and starts a persistent sandboxed container for an agent.
 #
 # Mount strategy (all host paths preserved EXACTLY inside the container):
@@ -13,15 +13,34 @@ set -euo pipefail
 # boundary: worktree .git files point back to the canonical repo at the same
 # path, so git operations inside a worktree resolve correctly in-container.
 #
-# Optional extra mounts: a per-agent <workspace-path>/sandbox-mounts file, one
-# "host:container:mode" line per mount. Same-path only (host == container),
-# explicit ro or rw per line, and each line is validated strictly before it is
-# allowed to become a docker -v (see sandbox-mounts.sh): reserved system paths
-# (incl. /root /usr /opt /boot), the docker socket, the agent's own workspace,
-# non-existent paths, and symlink escapes are all refused. No file means
-# today's behaviour, unchanged.
+# Optional extra mounts: an operator-owned config file, one "host:container:mode"
+# line per mount. Same-path only (host == container), explicit ro or rw per
+# line, and each line is validated strictly before it is allowed to become a
+# docker -v (see sandbox-mounts.sh). The config defaults to
+# $XDG_CONFIG_HOME/wackypub/sandbox-mounts/<agent> ($HOME/.config/... if
+# XDG_CONFIG_HOME is unset), or --mounts-file <path> can point at it directly.
+# It must NEVER live inside an agent's workspace - the agent can write its own
+# folder, so a config there would let it grant itself mounts; a config that
+# resolves inside the workspace is refused. Reserved system paths (incl. /root
+# /usr /opt /boot), the docker socket, the agent's own workspace, non-existent
+# paths, and symlink escapes are all refused. No file means today's behaviour,
+# unchanged.
 
 WS_PATH="${1:?Usage: agent-sandbox.sh <workspace-path> (absolute path to agent workspace)}"
+shift
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --mounts-file)
+            SANDBOX_MOUNTS_FILE="${2:?--mounts-file needs a path}"
+            shift 2
+            ;;
+        *)
+            echo "agent-sandbox: unknown argument: $1" >&2
+            echo "Usage: agent-sandbox.sh <workspace-path> [--mounts-file <path>]" >&2
+            exit 2
+            ;;
+    esac
+done
 WS_PATH=$(realpath "$WS_PATH")
 CONTAINER_NAME=$(echo "$WS_PATH" | sed 's|^/||; s|/$||; s|/|_|g')
 CONTAINER_WS="$WS_PATH/container-ws"

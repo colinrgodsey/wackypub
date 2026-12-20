@@ -2,9 +2,10 @@
 # Functional tests for scripts/sandbox/sandbox-mounts.sh (the parser + validator
 # backing agent-sandbox.sh's optional extra mounts).
 #
-# Security boundary: the sandbox-mounts file widens what a sandboxed agent can
-# see on the host, so every acceptance rule in the card is exercised here:
-# no-file behaviour, valid ro/rw parsing, and each refusal case. Run directly
+# Security boundary: the sandbox-mounts config widens what a sandboxed agent
+# can see on the host, so every acceptance rule in the card is exercised here:
+# no-file behaviour, valid ro/rw parsing, the operator-config location rule
+# (config must never sit inside an agent's workspace), and each refusal case. Run directly
 # (no bats required since the repo runs no shell tests in CI):
 #
 #     scripts/sandbox/test-sandbox-mounts.sh
@@ -16,7 +17,17 @@ cd "$(dirname "$0")"
 PASS=0
 FAIL=0
 WS=$(mktemp -d)
-trap 'rm -rf "$WS"' EXIT
+CONFIG_DIR=$(mktemp -d)   # operator config dir, never inside WS
+trap 'rm -rf "$WS" "$CONFIG_DIR"' EXIT
+
+# The config path the library resolves for a workspace: default operator
+# location. Tests write there unless a case deliberately uses a bad location.
+CONFIG=$(sandbox_mounts_config_default "$WS")
+mkdir -p "$(dirname "$CONFIG")"
+
+write_config() {  # write_config <content>
+  printf '%b\n' "$1" > "$CONFIG"
+}
 
 # mkshare <name> - a real directory under the test workspace to mount.
 mkshare() {
@@ -25,9 +36,23 @@ mkshare() {
 
 # expect_parse <name> <file-content> <expected-output> - file parses to exactly
 # expected output (one mount line per line, resolved paths).
+expect_refuse_config() {  # config refused by LOCATION (in-workspace) rule
+  local name=$1 path=$2 rc
+  printf '%b\n' 'x' > "$path"
+  SANDBOX_MOUNTS_FILE="$path" sandbox_mounts_read "$WS" >/dev/null 2>"$WS/err"
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    FAIL=$((FAIL+1))
+    echo "FAIL - $name (expected config-location refusal, got rc=0)" >&2
+    return
+  fi
+  PASS=$((PASS+1))
+  echo "ok   - $name (refused: config in workspace)"
+}
+
 expect_parse() {
   local name=$1 content=$2 expected=$3 out rc
-  printf '%b\n' "$content" > "$WS/sandbox-mounts"
+  printf '%b\n' "$content" > "$CONFIG"
   out=$(sandbox_mounts_read "$WS" 2>"$WS/err")
   rc=$?
   if [ "$rc" -ne 0 ] || [ "$out" != "$expected" ]; then
@@ -46,7 +71,7 @@ expect_parse() {
 # and (optionally) stderr containing needle.
 expect_refuse() {
   local name=$1 content=$2 needle=${3:-} rc
-  printf '%b\n' "$content" > "$WS/sandbox-mounts"
+  printf '%b\n' "$content" > "$CONFIG"
   sandbox_mounts_read "$WS" >/dev/null 2>"$WS/err"
   rc=$?
   if [ "$rc" -eq 0 ]; then
@@ -69,7 +94,7 @@ expect_refuse() {
 # must refuse it when called with a synthetic possibly-foreign expected uid.
 expect_refuse_uid() {
   local name=$1 needle=$2 rc
-  sandbox_mounts_validate_file "$WS/sandbox-mounts" "999999" >/dev/null 2>"$WS/err"
+  sandbox_mounts_validate_file "$CONFIG" "999999" >/dev/null 2>"$WS/err"
   rc=$?
   if [ "$rc" -eq 0 ]; then
     FAIL=$((FAIL+1))
@@ -89,7 +114,7 @@ expect_refuse_uid() {
 # expect_ok_uid <name> - the same file validates fine for the real uid.
 expect_ok_uid() {
   local name=$1 rc
-  sandbox_mounts_validate_file "$WS/sandbox-mounts" "$(id -u)" >/dev/null 2>"$WS/err"
+  sandbox_mounts_validate_file "$CONFIG" "$(id -u)" >/dev/null 2>"$WS/err"
   rc=$?
   if [ "$rc" -ne 0 ]; then
     FAIL=$((FAIL+1))
@@ -103,7 +128,7 @@ expect_ok_uid() {
 
 expect_parse_none() {
   local name=$1 out
-  rm -f "$WS/sandbox-mounts"
+  rm -f "$CONFIG"
   out=$(sandbox_mounts_read "$WS")
   if [ -n "$out" ]; then
     FAIL=$((FAIL+1))
@@ -116,6 +141,28 @@ expect_parse_none() {
 
 # --- 1. No file -> no output -------------------------------------------------
 expect_parse_none "no file -> empty"
+
+# --- 1b. Config LOCATION rule: an agent can write its own workspace, so the
+# config must never resolve inside it - not even when pointed at explicitly.
+mkdir -p "$WS/loc"
+printf '%b\n' "$WS/loc:$WS/loc:ro" > "$WS/loc/sandbox-mounts"
+expect_refuse_config "config inside workspace refused" "$WS/loc/sandbox-mounts"
+# Guard: the full operator path for this test workspace is NOT under the ws;
+# sandbox_mounts_file defaults there and a valid file parses.
+cfg_def=$(sandbox_mounts_config_default "$WS")
+if path_is_prefix "$WS" "$cfg_def"; then
+  FAIL=$((FAIL+1))
+  echo "FAIL - default config path $cfg_def unexpectedly inside workspace" >&2
+else
+  PASS=$((PASS+1))
+  echo "ok   - default config path outside workspace: $cfg_def"
+fi
+# A symlink from the operator dir into the workspace must be caught after
+# resolution (the location check uses realpath -m).
+mkdir -p "$(dirname "$CONFIG")"
+ln -s "$WS/loc/sandbox-mounts" "$CONFIG.symlink-in-ws"
+expect_refuse_config "config symlink into workspace refused" "$CONFIG.symlink-in-ws"
+rm -f "$CONFIG.symlink-in-ws"
 
 # --- 2. Valid rw and ro lines ------------------------------------------------
 mkshare share-ro
@@ -175,10 +222,10 @@ expect_parse  "symlink to benign resolves" "$WS/linkto/good:$WS/linkto/good:ro" 
 
 # --- 5. Owner/mode validation ------------------------------------------------
 mkshare modeok
-printf '%b\n' "$WS/modeok:$WS/modeok:ro" > "$WS/sandbox-mounts"
-chmod 0666 "$WS/sandbox-mounts"
+printf '%b\n' "$WS/modeok:$WS/modeok:ro" > "$CONFIG"
+chmod 0666 "$CONFIG"
 expect_refuse "world-writable config" "" "writable by group/other"
-chmod 0644 "$WS/sandbox-mounts"
+chmod 0644 "$CONFIG"
 expect_parse "0644 config accepted" "$WS/modeok:$WS/modeok:ro" "$WS/modeok:$WS/modeok:ro"
 
 # Foreign-owner refusal, testable without chown: pass a synthetic expected
@@ -186,8 +233,8 @@ expect_parse "0644 config accepted" "$WS/modeok:$WS/modeok:ro" "$WS/modeok:$WS/m
 # in CI, crossing a uid is not guaranteed). The validator compares the file's
 # real owner against the expected owner argument; a mismatched expected uid
 # must refuse, the real uid must accept.
-printf '%b\n' "$WS/modeok:$WS/modeok:ro" > "$WS/sandbox-mounts"
-chmod 0644 "$WS/sandbox-mounts"
+printf '%b\n' "$WS/modeok:$WS/modeok:ro" > "$CONFIG"
+chmod 0644 "$CONFIG"
 expect_refuse_uid  "foreign-owner config (synthetic uid)" "owner uid"
 expect_ok_uid      "real-owner config accepted (synthetic uid matches)"
 

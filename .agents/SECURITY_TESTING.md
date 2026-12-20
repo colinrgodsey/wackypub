@@ -86,12 +86,15 @@ worth keeping as a record, but neither alone earns `y` or `n`.
 - **`?` `agent-sandbox.sh`** (`scripts/sandbox/`) - creates the per-agent Docker
   sandbox container: bind-mounts `container-ws/`, `projects/`, `worktrees/`,
   and any per-agent extra mounts from a `sandbox-mounts` file next to the
-  agent's workspace (same-path only, explicit `ro`/`rw`, ownership/mode and
-  path rules: reserved system dirs incl. `/root` `/usr` `/opt` `/boot`, Docker
-  socket, the agent's own workspace, existence, symlink resolution - enforced
-  by `sandbox-mounts.sh`, covered by `test-sandbox-mounts.sh` including
-  root-free owner and symlink refusals). No swarm escape-test pass yet; reset
-  to `?` on any change to the mount validation.
+  agent's workspace (same-path only, explicit `ro`/`rw`, config located in an
+  operator-only dir `$XDG_CONFIG_HOME/wackypub/sandbox-mounts/<agent>` or
+  `--mounts-file`, ownership/mode and path rules: reserved system dirs incl.
+  `/root` `/usr` `/opt` `/boot`, Docker socket, the agent's own workspace or a
+  config that resolves inside any agent's workspace, existence, symlink
+  resolution - enforced by `sandbox-mounts.sh`, covered by
+  `test-sandbox-mounts.sh` including root-free owner and symlink refusals). No
+  swarm escape-test pass yet; reset to `?` on any change to the mount
+  validation.
 
 ## Not yet on this list
 
