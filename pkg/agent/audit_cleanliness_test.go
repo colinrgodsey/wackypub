@@ -57,8 +57,8 @@ func TestParseCommitMessageKeepsGoodA2AMetadataQuiet(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(prev) })
 
 	eventType, meta := parseCommitMessage(
-		"user\nAGENT2AGENT:{\"caller_id\":\"dranbo\",\"call_chain\":[\"dranbo\",\"bob\"]}")
-	if meta == nil || meta.CallerID != "dranbo" {
+		"user\nAGENT2AGENT:{\"caller_id\":\"agent-a\",\"call_chain\":[\"agent-a\",\"bob\"]}")
+	if meta == nil || meta.CallerID != "agent-a" {
 		t.Fatalf("expected attribution to parse, got %+v", meta)
 	}
 	if eventType != "user" {

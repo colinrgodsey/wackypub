@@ -14,7 +14,7 @@ import (
 func fakeSK() string        { return "sk" + "-live-abcdef1234567890" }
 func fakeKeyPrefix() string { return "sk" + "_live_" }
 
-// TestB1_RuneSafeTruncation pins phoebe B1: byte-slicing at the cap must never split a
+// TestB1_RuneSafeTruncation pins B1: byte-slicing at the cap must never split a
 // UTF-8 rune. A split rune makes the string invalid UTF-8, and proto refuses to marshal a
 // string field with invalid UTF-8 - which would fail the whole turn, not just the preview.
 func TestB1_RuneSafeTruncation(t *testing.T) {
@@ -45,7 +45,7 @@ func TestB1_RuneSafeTruncation(t *testing.T) {
 	}
 }
 
-// TestB2_ValueLevelRedaction pins phoebe B2: a secret inside a NON-secret keyed value
+// TestB2_ValueLevelRedaction pins B2: a secret inside a NON-secret keyed value
 // (command=curl -H Authorization: Bearer sk-...) must be redacted at VALUE level - key-level
 // matching alone lets it through.
 func TestB2_ValueLevelRedaction(t *testing.T) {
@@ -72,7 +72,7 @@ func TestB2_ValueLevelRedaction(t *testing.T) {
 	}
 }
 
-// TestB3_ResultHeadRedaction pins phoebe B3: result_head carries file contents and must get
+// TestB3_ResultHeadRedaction pins B3: result_head carries file contents and must get
 // the same value-level pass - OPENAI_API_KEY=... must not reach the wire.
 func TestB3_ResultHeadRedaction(t *testing.T) {
 	envFile := "OPENAI_API_KEY=" + fakeSK() + "\n" + "STRIPE_KEY=" + fakeKeyPrefix() + "zzzsecret\n"

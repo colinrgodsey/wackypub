@@ -182,7 +182,7 @@ func TestAside_ToolInvocationDenied(t *testing.T) {
 	}
 }
 
-// TestAside_DoesNotContendWithLiveTurnLock pins the archon lock discipline: an aside runs
+// TestAside_DoesNotContendWithLiveTurnLock pins the lock discipline: an aside runs
 // while another process holds the exclusive session lock - it must NOT block on it (no
 // AcquireSessionLock), while a normal generate turn would.
 func TestAside_DoesNotContendWithLiveTurnLock(t *testing.T) {
