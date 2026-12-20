@@ -311,7 +311,7 @@ func waitServeReady(t *testing.T, addr string) {
 // named "wackyacp" must therefore still get the CLI-held session.lock (the
 // dispatching process holds it for the whole stream it owns), and cancel must
 // reach that CLI through session.lock alone. The shim stands in for the bridge;
-// the real wackyacp acceptance is the live NUC check.
+// the real wackyacp acceptance is the live acceptance host check.
 func TestAgentCancelCmd_BridgedWackyacpNamedRouteUsesSessionLock(t *testing.T) {
 	agentID := "bridgehold"
 	wsDir := t.TempDir()

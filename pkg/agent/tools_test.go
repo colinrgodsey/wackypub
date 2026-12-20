@@ -539,7 +539,7 @@ func awaitLockReleased(t *testing.T, path, label string) {
 // Liveness is read through flock rather than through kill(pid, 0). The old check slept 50ms
 // and then asked whether the PID was still allocated, and an allocated PID is not the same
 // thing as a running process: a killed child stays in the table as a zombie until someone
-// reaps it, so kill(pid, 0) succeeds on a process the kill already got. Measured on colin-nuc
+// reaps it, so kill(pid, 0) succeeds on a process the kill already got. Measured on the live host
 // at 0176959: 17 of 20 runs failed with the box otherwise quiet, because the check overtook the
 // reaper, and 0 of 20 failed behind a CPU hog, where the check arrived late and the reaper had
 // already won - which is why the flake looks load-sensitive and is really a scheduling race in

@@ -80,7 +80,7 @@ func TestExpandMacrosEmails(t *testing.T) {
 func TestExpandMacrosSocialHandles(t *testing.T) {
 	tempDir := t.TempDir()
 
-	prompt := "Thanks to @DranboF and @here for pinging @channel!"
+	prompt := "Thanks to @someone and @here for pinging @channel!"
 	expanded, err := ExpandMacros(prompt, tempDir)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

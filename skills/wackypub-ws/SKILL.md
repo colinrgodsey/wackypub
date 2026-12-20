@@ -243,8 +243,8 @@ Two binaries ship in the wackyacp repo:
 
 ```bash
 # <ws_dir>/REMOTE_MANIFEST
-claude: /home/dranbo/go/bin/wackyacp --harness-cmd=/home/dranbo/node_modules/.bin/claude-agent-acp --permission-mode=approve --agent-folder=/home/dranbo/workspace/claude
-agy: /home/dranbo/go/bin/wackyacp --harness-cmd=/home/dranbo/go/bin/wackyagy --permission-mode=approve --agent-folder=/home/dranbo/workspace/agy
+claude: /path/to/wackyacp --harness-cmd=/path/to/claude-agent-acp --permission-mode=approve --agent-folder=<agent-folder>
+agy: /path/to/wackyacp --harness-cmd=/path/to/wackyagy --permission-mode=approve --agent-folder=<agent-folder>
 ```
 
 **Setup**:
