@@ -55,6 +55,57 @@ One container per agent workspace, not one container for the whole host - `agent
 derives the container's name from the workspace path itself (slashes replaced with
 underscores), so multiple agents each get an isolated, independently restartable sandbox.
 
+## Optional extra mounts (per agent)
+
+An operator can add mounts for one agent without touching the repo: create a
+`sandbox-mounts` config file in an operator-only location, one mount per line:
+
+    /hdd/offline:/hdd/offline:rw
+    /some/reference:/some/reference:ro
+
+The config lives at `$XDG_CONFIG_HOME/wackypub/sandbox-mounts/<agent>`
+(`${HOME}/.config/...` if `XDG_CONFIG_HOME` is unset), where `<agent>` is the
+last path segment of the agent's workspace directory. `agent-sandbox.sh` also
+accepts `--mounts-file <path>` to point at a config explicitly.
+
+**It must never sit inside an agent's workspace.** The agent can write its own
+folder (WORKBOOK.md and friends live there), so a config in the workspace would
+let the agent grant itself mounts. A config whose resolved path (symlinks
+followed) is under any agent's workspace is refused with a clear message.
+
+Rules (enforced by `sandbox-mounts.sh`, covered by `test-sandbox-mounts.sh`):
+
+- **Same-path only**: host path must equal container path. That keeps absolute
+  paths identical on both sides, as with the built-in mounts.
+- **Explicit mode on every line**: `ro` or `rw`, no default, no other value.
+- Blank lines and `#` comments are ignored.
+- The config must be a regular file owned by the invoking user (or root), not
+  writable by group/other, and located outside every agent's workspace - it
+  widens a security boundary, so ownership, mode, and location are all checked.
+- Refused with a clear message (and no container created/removed):
+  - `/`, `/home`, `/etc`, `/var`, `/run`, `/proc`, `/sys`, `/dev`, `/root`,
+    `/usr`, `/opt`, `/boot`, or anything under them
+  - the Docker socket (`/var/run/docker.sock`, `/run/docker.sock`)
+  - the agent's own workspace or any path above it
+  - a path that doesn't exist
+  - symlinks that resolve to any of the above (paths are resolved with
+    `realpath -e` before the deny-list is re-checked)
+- A missing config file means today's behaviour, unchanged.
+
+The script parses and validates the config **before** touching the existing
+container, so a refusal never tears down the agent's current sandbox. It prints
+the final mount list on success, including the extra mounts.
+
+## Tests
+
+The repo runs no shell tests in CI, so the validator's tests are a plain script
+run by hand:
+
+    scripts/sandbox/test-sandbox-mounts.sh
+
+It exercises every acceptance rule: no-file behaviour, valid `ro`/`rw` parsing,
+every refusal case above, symlink resolution, and file ownership/mode checks.
+
 ## Known gap - not solved here
 
 A command `run_command` defers to a background job (wackyproc or any other out-of-process
