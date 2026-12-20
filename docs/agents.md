@@ -222,11 +222,16 @@ Three host directories are bind-mounted into the container at **identical absolu
 on both sides (no path translation): the agent's own `container-ws/` scratch space, and -
 same-path, so worktree `.git` pointers keep resolving - the workspace's shared `projects/`
 and `worktrees/` directories, if present. Everything else on the host, including other
-agents' folders, is invisible from inside the container. See `scripts/sandbox/README.md`
-for the full setup sequence and `skills/bashc/SKILL.md` for the agent-facing explanation
-(etiquette: own worktree only, `projects/` read-mostly, coordinator-side pushes - agents can
-make local commits in their own worktree since the same-path mount keeps the `.git` link
-intact, but credentials and `git push` stay host-side).
+agents' folders, is invisible from inside the container. An operator may add extra mounts
+for one agent by creating a `sandbox-mounts` file inside that agent's workspace directory
+(one `host:container:mode` line per mount, same-path only, explicit `ro`/`rw`); the file is
+validated strictly - ownership, mode, reserved paths, Docker socket, the agent's own
+workspace, existence, and symlink resolution - before becoming a bind, and a missing file
+means today's behaviour. See `scripts/sandbox/README.md` for the full setup sequence and
+`skills/bashc/SKILL.md` for the agent-facing explanation (etiquette: own worktree only,
+`projects/` read-mostly, coordinator-side pushes - agents can make local commits in their
+own worktree since the same-path mount keeps the `.git` link intact, but credentials and
+`git push` stay host-side).
 
 **Known gap, not solved by this design**: a command that `run_command` defers to an
 out-of-process background dispatcher (e.g. a `wackyproc`-style job runner) runs on the bare

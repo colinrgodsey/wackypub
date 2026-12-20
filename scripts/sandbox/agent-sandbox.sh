@@ -12,6 +12,14 @@ set -euo pipefail
 # Same-path mounts mean absolute paths are identical on both sides of the
 # boundary: worktree .git files point back to the canonical repo at the same
 # path, so git operations inside a worktree resolve correctly in-container.
+#
+# Optional extra mounts: a per-agent <workspace-path>/sandbox-mounts file, one
+# "host:container:mode" line per mount. Same-path only (host == container),
+# explicit ro or rw per line, and each line is validated strictly before it is
+# allowed to become a docker -v (see sandbox-mounts.sh): reserved system paths
+# (incl. /root /usr /opt /boot), the docker socket, the agent's own workspace,
+# non-existent paths, and symlink escapes are all refused. No file means
+# today's behaviour, unchanged.
 
 WS_PATH="${1:?Usage: agent-sandbox.sh <workspace-path> (absolute path to agent workspace)}"
 WS_PATH=$(realpath "$WS_PATH")
@@ -21,7 +29,22 @@ PARENT=$(dirname "$WS_PATH")
 PROJECTS="$PARENT/projects"
 WORKTREES="$PARENT/worktrees"
 
+# shellcheck source=sandbox-mounts.sh
+. "$(dirname "$0")/sandbox-mounts.sh"
+
 mkdir -p "$CONTAINER_WS"
+
+# Parse and validate optional extra mounts BEFORE touching any container: a
+# refused sandbox-mounts file must abort with the existing container intact,
+# never tear it down first. sandbox_mounts_read exits non-zero on refusal and
+# set -e propagates that out of the command substitution.
+EXTRA_LIST="$(sandbox_mounts_read "$WS_PATH")"
+EXTRA_MOUNTS=()
+if [ -n "$EXTRA_LIST" ]; then
+    while IFS= read -r mnt; do
+        EXTRA_MOUNTS+=("$mnt")
+    done <<< "$EXTRA_LIST"
+fi
 
 # Stop and remove any existing container with the same name
 if docker inspect "agent-sandbox-$CONTAINER_NAME" >/dev/null 2>&1; then
@@ -33,6 +56,9 @@ fi
 MOUNTS=(-v "${CONTAINER_WS}:${CONTAINER_WS}")
 if [ -d "$PROJECTS" ]; then MOUNTS+=(-v "${PROJECTS}:${PROJECTS}"); fi
 if [ -d "$WORKTREES" ]; then MOUNTS+=(-v "${WORKTREES}:${WORKTREES}"); fi
+for mnt in "${EXTRA_MOUNTS[@]}"; do
+    MOUNTS+=(-v "$mnt")
+done
 
 # Start the sandbox container (detached, persistent, survives reboots)
 docker run -d \
@@ -48,5 +74,8 @@ echo "  mounts (same-path):"
 echo "    $CONTAINER_WS"
 [ -d "$PROJECTS" ]   && echo "    $PROJECTS"
 [ -d "$WORKTREES" ] && echo "    $WORKTREES"
+for mnt in "${EXTRA_MOUNTS[@]}"; do
+    echo "    $mnt"
+done
 echo "  restart policy: unless-stopped (survives reboots)"
 echo "  exec:  docker exec -it agent-sandbox-$CONTAINER_NAME /bin/bash"

@@ -55,6 +55,48 @@ One container per agent workspace, not one container for the whole host - `agent
 derives the container's name from the workspace path itself (slashes replaced with
 underscores), so multiple agents each get an isolated, independently restartable sandbox.
 
+## Optional extra mounts (per agent)
+
+An operator can add mounts for one agent without touching the repo: create a
+`sandbox-mounts` file **inside that agent's workspace directory** (e.g.
+`<ws_dir>/<agent_id>/sandbox-mounts`), one mount per line:
+
+    /hdd/offline:/hdd/offline:rw
+    /some/reference:/some/reference:ro
+
+Rules (enforced by `sandbox-mounts.sh`, covered by `test-sandbox-mounts.sh`):
+
+- **Same-path only**: host path must equal container path. That keeps absolute
+  paths identical on both sides, as with the built-in mounts.
+- **Explicit mode on every line**: `ro` or `rw`, no default, no other value.
+- Blank lines and `#` comments are ignored.
+- The file must be a regular file owned by the invoking user (or root) and not
+  writable by group/other - it widens a security boundary, so a world-writable
+  file is refused.
+- Refused with a clear message (and no container created/removed):
+  - `/`, `/home`, `/etc`, `/var`, `/run`, `/proc`, `/sys`, `/dev`, `/root`,
+    `/usr`, `/opt`, `/boot`, or anything under them
+  - the Docker socket (`/var/run/docker.sock`, `/run/docker.sock`)
+  - the agent's own workspace or any path above it
+  - a path that doesn't exist
+  - symlinks that resolve to any of the above (paths are resolved with
+    `realpath -e` before the deny-list is re-checked)
+- A missing `sandbox-mounts` file means today's behaviour, unchanged.
+
+The script parses and validates `sandbox-mounts` **before** touching the existing
+container, so a refusal never tears down the agent's current sandbox. It prints
+the final mount list on success, including the extra mounts.
+
+## Tests
+
+The repo runs no shell tests in CI, so the validator's tests are a plain script
+run by hand:
+
+    scripts/sandbox/test-sandbox-mounts.sh
+
+It exercises every acceptance rule: no-file behaviour, valid `ro`/`rw` parsing,
+every refusal case above, symlink resolution, and file ownership/mode checks.
+
 ## Known gap - not solved here
 
 A command `run_command` defers to a background job (wackyproc or any other out-of-process
