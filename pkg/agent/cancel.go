@@ -86,7 +86,15 @@ func (s *AgentSDK) CancelAgentTurn(agentID string) (TurnCancellation, error) {
 		return TurnCancellation{AgentID: agentID, Scope: CancelScopeInProcess}, nil
 	}
 
-	holder, err := sessionLockHolder(s.AgentDir(agentID))
+	agentDir := s.AgentDir(agentID)
+
+	// D121: whoever runs a turn holds the agent's own session.lock with its
+	// PID for the whole turn, and cancel knows only that file - never a
+	// downstream binary name, flag, or lock. The dispatching CLI holds it for
+	// the whole stream it owns (see holdBridgedTurnLock), so the holder here is
+	// the process running the turn; SIGTERM it and the bridge observes the
+	// cancelled stream and stops the harness.
+	holder, err := sessionLockHolder(agentDir)
 	if err != nil {
 		return TurnCancellation{}, err
 	}
@@ -154,13 +162,24 @@ func sessionLockHolder(agentDir string) (lockHolder, error) {
 		return holder, fmt.Errorf("failed to read session lock in %s: %w", agentDir, err)
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil {
+	if err == nil {
+		holder.pid, holder.pidKnown = pid, true
+		holder.program = processProgramName(pid)
+		if holder.held {
+			holder.recognized = processIsCancelTarget(pid)
+		}
 		return holder, nil
 	}
-	holder.pid, holder.pidKnown = pid, true
-	holder.program = processProgramName(pid)
+	// The hint is empty or truncated (a Release leaves the file behind with
+	// no PID) while the flock may still be genuinely held. The kernel
+	// /proc/locks view names the real flock holder regardless of file
+	// content, so recover it instead of giving up with "no usable PID".
 	if holder.held {
-		holder.recognized = processIsCancelTarget(pid)
+		if kpid := holderPIDFromProcLocks(filepath.Join(agentDir, sessionLockFileName)); kpid > 0 {
+			holder.pid, holder.pidKnown = kpid, true
+			holder.program = processProgramName(kpid)
+			holder.recognized = processIsCancelTarget(kpid)
+		}
 	}
 	return holder, nil
 }

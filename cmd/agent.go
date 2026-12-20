@@ -62,14 +62,15 @@ func newSDK(wsDir string) *adkAgent.AgentSDK {
 }
 
 // holdBridgedTurnLock takes the agent's session lock for the duration of a
-// bridged turn, when the agent is routed through REMOTE_MANIFEST. A manifest
-// route starts a fresh bridge process per dispatch, so the turn actually runs
-// in the bridge spawned from THIS process; a separate cancel must be able to
-// find and stop it. The lock records this process's PID in the file, so the
-// existing CancelAgentTurn SIGTERM path (sessionLockHolder -> SIGTERM) reaches
-// exactly the dispatching process holding the D112 stream. Its signal context
-// cancels, the stream context ends, and the bridge observes the cancellation
-// and stops the harness turn.
+// bridged turn when the agent is routed through REMOTE_MANIFEST. The CLI holds
+// it for the whole stream it owns - the process that runs the turn holds the
+// agent's own session.lock with its PID, and cancel knows only that file
+// (D121). A manifest route starts a fresh bridge process per dispatch, so the
+// turn actually runs while THIS process holds its D112 stream open; the lock
+// records this process's PID so the existing CancelAgentTurn SIGTERM path
+// (sessionLockHolder -> SIGTERM) reaches exactly the dispatching process. The
+// bridge observes the cancellation (stream context ends) and stops the harness
+// turn.
 func holdBridgedTurnLock(ctx context.Context, sdk *adkAgent.AgentSDK, agentID string) (*adkAgent.SessionLock, error) {
 	manifest, err := adkAgent.LoadRemoteManifest(sdk.WorkspaceDir)
 	if err != nil {

@@ -18,7 +18,8 @@ import (
 
 type shimImpl struct {
 	agentv1.UnimplementedAgentServiceServer
-	behavior string
+	behavior       string
+	bridgeLockPath string
 }
 
 func (s *shimImpl) InspectAgent(ctx context.Context, req *agentv1.InspectAgentRequest) (*agentv1.InspectAgentResponse, error) {
@@ -83,9 +84,15 @@ func (s *shimImpl) GenerateTurnStream(req *agentv1.GenerateTurnStreamRequest, st
 
 func (s *shimImpl) AddAndGenerateTurnStream(req *agentv1.AddAndGenerateTurnStreamRequest, stream agentv1.AgentService_AddAndGenerateTurnStreamServer) error {
 	if s.behavior == "block-until-cancel" {
-		// Turn is "running": hold the stream open until the client's context
-		// ends (the dispatching CLI is SIGTERMed by a cancel), then return
-		// cleanly so the bridge process exits.
+		// Turn is "running": hold the bridge lock (like wackyacp's
+		// acp-session.lock) for the whole turn, then hold the stream open
+		// until the client's context ends (a cancel SIGTERMs this process),
+		// then return cleanly so the bridge process exits.
+		release, err := holdBridgeLock(s.bridgeLockPath)
+		if err != nil {
+			return err
+		}
+		defer release()
 		<-stream.Context().Done()
 		return nil
 	}
@@ -111,8 +118,37 @@ func (s *shimImpl) Trace(ctx context.Context, req *agentv1.TraceRequest) (*agent
 	}, nil
 }
 
+// holdBridgeLock flocks the given path (when non-empty) and records this
+// process's PID as an advisory hint, mirroring wackyacp's session.AcquireLock
+// on acp-session.lock: the bridge holds it for the whole lifetime of a turn,
+// so a cancel that finds session.lock empty can still reach this process
+// through the bridge lock's kernel /proc/locks holder.
+func holdBridgeLock(path string) (func(), error) {
+	if path == "" {
+		return func() {}, nil
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	_ = f.Truncate(0)
+	_, _ = f.Seek(0, 0)
+	_, _ = f.WriteString(fmt.Sprintf("%d\n", os.Getpid()))
+	_ = f.Sync()
+	return func() {
+		_ = f.Truncate(0)
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}, nil
+}
+
 func main() {
 	behavior := flag.String("behavior", "echo", "Behavior configuration for test assertions")
+	bridgeLockPath := flag.String("bridge-lock", "", "path to a lock file to hold (flock) for the duration of each turn, like wackyacp holds acp-session.lock")
 	flag.Parse()
 
 	if *behavior == "never-starts" {
@@ -133,7 +169,7 @@ func main() {
 	}
 
 	srv := grpc.NewServer()
-	agentv1.RegisterAgentServiceServer(srv, &shimImpl{behavior: *behavior})
+	agentv1.RegisterAgentServiceServer(srv, &shimImpl{behavior: *behavior, bridgeLockPath: *bridgeLockPath})
 	conn := stdio.NewConn(os.Stdin, os.Stdout)
 
 	// ServeContext returns when the client closes stdin (EOF) or cancels; the
