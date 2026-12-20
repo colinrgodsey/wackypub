@@ -79,7 +79,7 @@ func TestParseClaimLine(t *testing.T) {
 		parsed bool
 	}{
 		{"- card:tasks/wackypub/foo as-of 2026-10-21", claimKindCard, "tasks/wackypub/foo", "", "2026-10-21", true},
-		{"- branch:phineas/foo@/home/u/repo as-of 2026-10-21", claimKindBranch, "phineas/foo", "/home/u/repo", "2026-10-21", true},
+		{"- branch:agent-a/foo@/home/u/repo as-of 2026-10-21", claimKindBranch, "agent-a/foo", "/home/u/repo", "2026-10-21", true},
 		{"- branch:a/b/c@/r/p as-of 2026-01-02", claimKindBranch, "a/b/c", "/r/p", "2026-01-02", true},
 		{"- pr:119@/home/u/repo as-of 2026-10-21", claimKindPR, "119", "/home/u/repo", "2026-10-21", true},
 		{"- worktree:/tmp/wpflock as-of 2026-10-21", claimKindWorktree, "/tmp/wpflock", "", "2026-10-21", true},

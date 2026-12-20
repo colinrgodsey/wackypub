@@ -57,7 +57,7 @@ func TestFormatHolderAge(t *testing.T) {
 	if (lockWaitHolder{}).describe() != "" {
 		t.Error("an unresolved holder must describe as nothing, so the old message stands")
 	}
-	if got := (lockWaitHolder{pid: 12345, cmd: "wackypub agent phineas prompt", age: 45 * time.Minute}).describe(); got != "held by pid 12345, wackypub agent phineas prompt, process up 45m" {
+	if got := (lockWaitHolder{pid: 12345, cmd: "wackypub agent agent-b prompt", age: 45 * time.Minute}).describe(); got != "held by pid 12345, wackypub agent agent-b prompt, process up 45m" {
 		t.Errorf("unexpected rendering: %q", got)
 	}
 }
@@ -308,7 +308,7 @@ func TestFdInfoReportsLock(t *testing.T) {
 
 func TestHolderCommandLineStaysSingleLineAndRedactsSecrets(t *testing.T) {
 	argv := []string{
-		"/usr/local/bin/wackypub", "agent", "phineas", "prompt",
+		"/usr/local/bin/wackypub", "agent", "agent-b", "prompt",
 		"--token", "s3crret-do-not-print",
 		"multi\nline\tprompt body",
 	}
@@ -322,7 +322,7 @@ func TestHolderCommandLineStaysSingleLineAndRedactsSecrets(t *testing.T) {
 	if !strings.Contains(got, "[redacted]") {
 		t.Errorf("a redacted credential flag must be visible as such, got %q", got)
 	}
-	if !strings.Contains(got, "wackypub") || !strings.Contains(got, "phineas") {
+	if !strings.Contains(got, "wackypub") || !strings.Contains(got, "agent-b") {
 		t.Errorf("the notice must still identify the command, got %q", got)
 	}
 	if !strings.Contains(got, "multi line prompt body") {

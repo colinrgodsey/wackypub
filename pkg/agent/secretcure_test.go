@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestSecretCure_CompoundKeysAndJSON pins phoebe's tested cure for the whole-token regression:
+// TestSecretCure_CompoundKeysAndJSON pins the tested cure for the whole-token regression:
 // underscore-joined compound secret keys must redact again (auth_token, client_secret,
 // refresh_token, oauth_token, id_token, session_token) while the benign keys she verified
 // (secret_shares_ratio, password_length_hint, author, tokenizer, message, file_path) stay

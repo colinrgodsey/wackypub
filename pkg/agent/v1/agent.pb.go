@@ -4977,7 +4977,7 @@ func (x *CompactionEvent) GetTurn() *SessionTurn {
 //  2. Trailing newlines: In raw mode, each line contains the verbatim persisted JSONL
 //     record with normalized newline termination.
 //
-// Event Classes & Durability Contract (Colin / archon):
+// Event Classes & Durability Contract (durability contract):
 // - Durable / replayable events:
 //   - turn (persisted turns from session.jsonl)
 //   - tool_call (pre-execution tool invocation announce)

@@ -48,7 +48,7 @@ func clearActiveWorkspace(t *testing.T) {
 
 // Standing inside the nested root must not authorize the victim, whether or not
 // the process recorded which workspace it operates on.
-func TestPhoebeNestedWorkspaceRootGrantsNothing(t *testing.T) {
+func TestNestedWorkspaceRootGrantsNothing(t *testing.T) {
 	wsDir, victimDir, nestedDir := writeNestedFixture(t)
 	clearActiveWorkspace(t)
 	t.Chdir(nestedDir)
@@ -66,7 +66,7 @@ func TestPhoebeNestedWorkspaceRootGrantsNothing(t *testing.T) {
 // An empty argument means "not recorded", not the current directory: filepath.Clean("")
 // would otherwise leave "." behind, which reads as a recorded workspace and denies every
 // caller whose root marker is an absolute path.
-func TestPhoebeSetActiveWorkspaceDirTreatsEmptyAsUnset(t *testing.T) {
+func TestSetActiveWorkspaceDirTreatsEmptyAsUnset(t *testing.T) {
 	clearActiveWorkspace(t)
 	if got := ActiveWorkspaceDir(); got != "" {
 		t.Fatalf("expected an unset active workspace, got %q", got)
@@ -76,7 +76,7 @@ func TestPhoebeSetActiveWorkspaceDirTreatsEmptyAsUnset(t *testing.T) {
 // The matched control: the same target, reached from a real agent directory, must
 // still be governed by that agent's roster in both directions - listed passes,
 // unlisted fails - and the marker must not change either answer.
-func TestPhoebeRosterStillGovernsFromARealAgentDir(t *testing.T) {
+func TestRosterStillGovernsFromARealAgentDir(t *testing.T) {
 	wsDir, victimDir, _ := writeNestedFixture(t)
 	hostDir := filepath.Join(wsDir, "host")
 	if err := os.MkdirAll(hostDir, 0o755); err != nil {
@@ -112,7 +112,7 @@ func TestPhoebeRosterStillGovernsFromARealAgentDir(t *testing.T) {
 // A scratch workspace that is not nested anywhere, aimed at the real workspace
 // with --ws, is the other half of the bypass: its root marker must not authorize
 // targets that live in the workspace being operated on.
-func TestPhoebeScratchWorkspaceRootCannotReachAnotherWorkspace(t *testing.T) {
+func TestScratchWorkspaceRootCannotReachAnotherWorkspace(t *testing.T) {
 	realWs := t.TempDir()
 	if err := os.WriteFile(filepath.Join(realWs, RootMarkerFile), []byte(""), 0o644); err != nil {
 		t.Fatalf("write real root: %v", err)
@@ -149,7 +149,7 @@ func TestPhoebeScratchWorkspaceRootCannotReachAnotherWorkspace(t *testing.T) {
 // Behavior deliberately unchanged: a caller with no agent directory and no marker
 // anywhere is still treated as a local operator. Closing this needs a harness-side
 // caller identity, not a working-directory heuristic.
-func TestPhoebeUnmarkedDirectoryRemainsOperator(t *testing.T) {
+func TestUnmarkedDirectoryRemainsOperator(t *testing.T) {
 	dir := t.TempDir()
 	clearActiveWorkspace(t)
 	t.Chdir(dir)
@@ -160,7 +160,7 @@ func TestPhoebeUnmarkedDirectoryRemainsOperator(t *testing.T) {
 
 // Behavior deliberately unchanged: an agent directory with no roster at all is
 // denied rather than inherited from the workspace.
-func TestPhoebeAgentDirWithoutRosterStaysDenied(t *testing.T) {
+func TestAgentDirWithoutRosterStaysDenied(t *testing.T) {
 	wsDir, _, _ := writeNestedFixture(t)
 	lonely := filepath.Join(wsDir, "lonely")
 	if err := os.MkdirAll(lonely, 0o755); err != nil {
@@ -182,7 +182,7 @@ func TestPhoebeAgentDirWithoutRosterStaysDenied(t *testing.T) {
 // on the real path. Stopping at the planted root would resolve the caller as an
 // unknown local operator, which is how the bypass reached a target it was never
 // granted.
-func TestPhoebeWalkContinuesPastAPlantedRootToTheRealRoster(t *testing.T) {
+func TestWalkContinuesPastAPlantedRootToTheRealRoster(t *testing.T) {
 	wsDir, victimDir, nestedDir := writeNestedFixture(t)
 	hostDir := filepath.Dir(filepath.Dir(nestedDir))
 	if err := os.WriteFile(filepath.Join(hostDir, "AGENTS.md"), []byte("# Host\n"), 0o644); err != nil {
@@ -205,7 +205,7 @@ func TestPhoebeWalkContinuesPastAPlantedRootToTheRealRoster(t *testing.T) {
 
 // A relative --ws value names the same workspace as the absolute path the marker
 // walk produces. Comparing the two as strings denies legitimate operators.
-func TestPhoebeRelativeWorkspaceValueIsTheSameWorkspace(t *testing.T) {
+func TestRelativeWorkspaceValueIsTheSameWorkspace(t *testing.T) {
 	wsDir, victimDir, nestedDir := writeNestedFixture(t)
 	_ = nestedDir
 
@@ -220,7 +220,7 @@ func TestPhoebeRelativeWorkspaceValueIsTheSameWorkspace(t *testing.T) {
 
 // A symlink to the workspace is the same workspace: cd through the alias and the
 // marker found there must not be read as a planted root.
-func TestPhoebeSymlinkAliasedWorkspaceStaysAuthorized(t *testing.T) {
+func TestSymlinkAliasedWorkspaceStaysAuthorized(t *testing.T) {
 	wsDir, victimDir, _ := writeNestedFixture(t)
 
 	house := t.TempDir()
@@ -240,7 +240,7 @@ func TestPhoebeSymlinkAliasedWorkspaceStaysAuthorized(t *testing.T) {
 
 // The same alias mechanism aimed at a *different* workspace must still be denied:
 // os.SameFile has to keep saying no, not just yes more often.
-func TestPhoebeSymlinkToAnotherWorkspaceIsStillDenied(t *testing.T) {
+func TestSymlinkToAnotherWorkspaceIsStillDenied(t *testing.T) {
 	realWs, victimDir, _ := writeNestedFixture(t)
 
 	house := t.TempDir()

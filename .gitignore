@@ -7,3 +7,4 @@ session.lock
 
 # Claude Code per-project session metadata
 /.claude/
+WACKYPUB_ALLOWED_AGENTS

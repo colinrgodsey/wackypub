@@ -194,6 +194,14 @@ func TestRoutingServer_MissingBridgeBinary_NoFallback(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wsDir, RootMarkerFile), []byte(""), 0644); err != nil {
 		t.Fatalf("root marker: %v", err)
 	}
+	// The repo-root WACKYPUB_ALLOWED_AGENTS is no longer committed; give this test its own
+	// at the workspace root the SDK resolves to, and remove it afterwards.
+	rootAllow := filepath.Join("..", "..", "WACKYPUB_ALLOWED_AGENTS")
+	if err := os.WriteFile(rootAllow, []byte("agy\n"), 0644); err != nil {
+		t.Fatalf("allowlist: %v", err)
+	}
+	defer func() { _ = os.Remove(rootAllow) }()
+	t.Logf("cwd=%s allow=%v", mustGetwd(), fileExists(rootAllow))
 
 	// Create local folder for 'ghostagent'
 	localDir := filepath.Join(wsDir, "ghostagent")
@@ -274,3 +282,6 @@ func TestRoutingServer_NativeAgentRouting(t *testing.T) {
 		t.Errorf("expected 1 observation for agy, got %+v", locksResp.GetObservations())
 	}
 }
+
+func mustGetwd() string { d, _ := os.Getwd(); return d }
+func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }

@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// TestResidual_FanOutPairing pins phoebe's concurrent fan-out finding: two tool calls in
+// TestResidual_FanOutPairing pins the concurrent fan-out finding: two tool calls in
 // one response must each produce an update whose call_id matches its own announce - no
 // EMPTY call_id, no swapped attribution. The pairing is a per-signature FIFO rather than a
 // single pending slot (which ADK's interleaving of batch/async invocations breaks).
@@ -105,7 +105,7 @@ func TestResidual_VenderPrefixRedaction(t *testing.T) {
 	}
 }
 
-// TestResidual_RedactBeforeTruncate pins phoebe's ordering nit: a secret whose token starts
+// TestResidual_RedactBeforeTruncate pins the ordering nit: a secret whose token starts
 // inside the 256-byte window but straddles the cut must be fully redacted (redact the whole
 // body, then truncate; a truncated-then-redacted head would match only a stub too short for
 // the patterns).

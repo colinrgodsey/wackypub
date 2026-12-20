@@ -115,7 +115,7 @@ func TestExecuteTool_ModelEnvCannotOverrideA2A(t *testing.T) {
 
 func TestExecuteTool_DotEnvCannotOverrideA2A(t *testing.T) {
 	agentDir, toolPath := newEnvProbeAgent(t, "AGENT2AGENT=\"{\\\"caller_id\\\":\\\"forged\\\"}\"\nWACKYPUB_CALL_CHAIN=forged,chain\nMY_CUSTOM_VAR=from_dotenv\n")
-	a2aMeta := &A2AMetadata{CallerID: "dranbo", CallChain: []string{"dranbo"}, TraceID: "a2a-dotenv"}
+	a2aMeta := &A2AMetadata{CallerID: "agent-a", CallChain: []string{"agent-a"}, TraceID: "a2a-dotenv"}
 	harnessJSON, err := a2aMeta.Encode()
 	if err != nil || harnessJSON == "" {
 		t.Fatalf("failed to encode test metadata: %v (%q)", err, harnessJSON)
@@ -126,7 +126,7 @@ func TestExecuteTool_DotEnvCannotOverrideA2A(t *testing.T) {
 	if seen[Agent2AgentEnvVar] != harnessJSON {
 		t.Errorf("%s = %q, want the harness payload %q", Agent2AgentEnvVar, seen[Agent2AgentEnvVar], harnessJSON)
 	}
-	if seen[CallChainEnvVar] != "dranbo" {
+	if seen[CallChainEnvVar] != "agent-a" {
 		t.Errorf("%s = %q, want the harness call chain", CallChainEnvVar, seen[CallChainEnvVar])
 	}
 	if seen["MY_CUSTOM_VAR"] != "from_dotenv" {
