@@ -241,6 +241,13 @@ func TestRoutingServer_NativeAgentRouting(t *testing.T) {
 		t.Fatalf("root marker: %v", err)
 	}
 
+	// The gate walks WACKYPUB_ALLOWED_AGENTS outward from the working directory, so stand
+	// the roster in the workspace the test runs in and chdir there.
+	if err := os.WriteFile(filepath.Join(wsDir, "WACKYPUB_ALLOWED_AGENTS"), []byte("agy\n"), 0644); err != nil {
+		t.Fatalf("allowlist: %v", err)
+	}
+	t.Chdir(wsDir)
+
 	nativeDir := filepath.Join(wsDir, "agy")
 	if err := os.MkdirAll(nativeDir, 0755); err != nil {
 		t.Fatalf("mkdir native: %v", err)
