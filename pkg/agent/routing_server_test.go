@@ -290,5 +290,5 @@ func TestRoutingServer_NativeAgentRouting(t *testing.T) {
 	}
 }
 
-func mustGetwd() string { d, _ := os.Getwd(); return d }
+func mustGetwd() string        { d, _ := os.Getwd(); return d }
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
