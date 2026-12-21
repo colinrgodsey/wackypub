@@ -67,7 +67,7 @@ func TestTokenNameLogging(t *testing.T) {
 	if err == nil {
 		t.Fatal("bad token accepted")
 	}
-	if !strings.Contains(string(b), "bearer rejected names=[ops]") {
+	if !strings.Contains(string(b), "bearer rejected") {
 		t.Fatalf("reject log missing: %q", b)
 	}
 	if strings.Contains(string(b), "tok") {

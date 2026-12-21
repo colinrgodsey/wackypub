@@ -71,8 +71,11 @@ func resolveServeTokens(tokenFile string) ([]ServeToken, error) {
 			continue
 		}
 		name, value := fmt.Sprintf("t%d", i+1), line
-		if j := strings.Index(line, "="); j > 0 {
+		if j := strings.Index(line, ":"); j > 0 {
 			name, value = line[:j], line[j+1:]
+		}
+		if value == "" {
+			return nil, fmt.Errorf("token line %d has an empty value", i+1)
 		}
 		out = append(out, ServeToken{Name: name, Value: value})
 	}
@@ -157,11 +160,7 @@ func checkToken(ctx context.Context, tokens []ServeToken) error {
 			return nil
 		}
 	}
-	names := make([]string, 0, len(tokens))
-	for _, t := range tokens {
-		names = append(names, t.Name)
-	}
-	fmt.Fprintf(os.Stderr, "tcp-serve: bearer rejected names=%v\n", names)
+	fmt.Fprintf(os.Stderr, "tcp-serve: bearer rejected\n")
 	return status.Error(codes.Unauthenticated, "invalid bearer token")
 }
 
@@ -219,6 +218,7 @@ apply to --listen only.`,
 		}
 
 		tokens, err := resolveServeTokens(serveTokenFile)
+		holder := &tokensHolder{tk: tokens}
 		if err != nil {
 			return err
 		}
@@ -246,8 +246,8 @@ apply to --listen only.`,
 		router.Boundary = true
 		serverOpts = append(serverOpts,
 			router.UnknownServiceHandler(),
-			grpc.ChainUnaryInterceptor(tokenInterceptor(&tokensHolder{tk: tokens})),
-			grpc.ChainStreamInterceptor(tokenStreamInterceptor(&tokensHolder{tk: tokens})),
+			grpc.ChainUnaryInterceptor(tokenInterceptor(holder)),
+			grpc.ChainStreamInterceptor(tokenStreamInterceptor(holder)),
 		)
 		// Same service and checks on both listeners; only the TCP one does TLS itself.
 		var wsServer *grpc.Server
@@ -281,7 +281,18 @@ apply to --listen only.`,
 				stop()
 				st.finish(err)
 			}
-			if wsLis, err = listenWS(wsListenAddr, tokens, rpcFn); err != nil {
+			// SIGHUP re-reads the token source and swaps the set under every face.
+			sighup := make(chan os.Signal, 1)
+			signal.Notify(sighup, syscall.SIGHUP)
+			go func() {
+				for range sighup {
+					if t, err := resolveServeTokens(serveTokenFile); err == nil {
+						holder.set(t)
+						fmt.Fprintf(os.Stderr, "tcp-serve: tokens reloaded\n")
+					}
+				}
+			}()
+			if wsLis, err = listenWS(wsListenAddr, holder, rpcFn); err != nil {
 				return err
 			}
 			defer wsLis.Close()
