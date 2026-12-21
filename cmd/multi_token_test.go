@@ -3,10 +3,15 @@ package cmd
 import (
 	"context"
 	"google.golang.org/grpc/metadata"
+	"net"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestBearerMatchesAnySetContents(t *testing.T) {
