@@ -2103,6 +2103,50 @@ func (s *AgentSDK) GetScratchpad(ctx context.Context, req *agentv1.GetScratchpad
 	}, nil
 }
 
+// GetScratchpadData implements the behavior defined in proto/wackypub/v1/agent.proto
+// and retires the write-only stance on binary scratchpad entries (D125).
+func (s *AgentSDK) GetScratchpadData(ctx context.Context, req *agentv1.GetScratchpadDataRequest) (*agentv1.GetScratchpadDataResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("request cannot be nil")
+	}
+	agentID := req.GetAgentId()
+	if agentID == "" {
+		return nil, errAgentIDRequired
+	}
+	entryID := req.GetEntryId()
+	if entryID == "" {
+		return nil, fmt.Errorf("entryID cannot be empty")
+	}
+
+	if err := AuthorizeAgentTarget(agentID); err != nil {
+		return nil, err
+	}
+
+	wsDir := s.WorkspaceDir
+	if req.GetWorkspaceDir() != "" {
+		wsDir = req.GetWorkspaceDir()
+	}
+	agentDir := filepath.Join(wsDir, agentID)
+
+	data, mimeType, err := GetScratchpadData(agentDir, agentID, entryID)
+	if err != nil {
+		var notFound *ScratchpadEntryNotFoundError
+		if errors.As(err, &notFound) {
+			return nil, status.Error(codes.NotFound, err.Error())
+		}
+		var tooLarge *ScratchpadEntryTooLargeError
+		if errors.As(err, &tooLarge) {
+			return nil, status.Error(codes.ResourceExhausted, err.Error())
+		}
+		return nil, err
+	}
+	return &agentv1.GetScratchpadDataResponse{
+		Data:     data,
+		MimeType: mimeType,
+		Size:     int64(len(data)),
+	}, nil
+}
+
 // ListScratchpads implements the behavior defined in proto/wackypub/v1/agent.proto.
 func (s *AgentSDK) ListScratchpads(ctx context.Context, req *agentv1.ListScratchpadsRequest) (*agentv1.ListScratchpadsResponse, error) {
 	if req == nil {

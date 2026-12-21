@@ -376,6 +376,14 @@ External callers (a shell, a script, another agent's CLI) use the equivalent com
 - **Another agent's version**: it deposits straight into your scratchpad (section 1), then you diff against yours. Neither version touches anyone's context.
 - **Explicitly**: `wackypub agent <id> scratchpad create "text"`, or redirect a file into it with no message argument, in which case stdin is read. Passing a lone dash stores a literal dash instead of the file.
 
+### Reading Entries as Raw Bytes (GetScratchpadData, D125)
+
+Binary entries (images, PDFs, any file) and text entries can both be read back as raw bytes over the protocol:
+
+- **CLI**: `wackypub agent <id> scratchpad read-data <entry_id> > file` - stdout is the entry bytes verbatim (redirect-friendly); the detected `mime_type` and byte count are reported on stderr.
+- **RPC**: `GetScratchpadData` (request `agent_id`/`entry_id`/`workspace_dir`, response `data`/`mime_type`/`size`), gated with `AuthorizeAgentTarget` like the other scratchpad RPCs. Entries over the 25 MiB cap (`agent.MaxScratchpadDataReadBytes`) are refused with ResourceExhausted.
+- `scratchpad read` / `GetScratchpad` remain text-only and unchanged.
+
 ### Worked Example: Preview A Multi-File Refactor
 
 1. Before touching anything, snapshot every file the refactor rewrites and keep the entry IDs.

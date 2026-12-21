@@ -1307,6 +1307,51 @@ Pass --skip-lines N and/or --num-lines M for line-based pagination. Rejects bina
 	},
 }
 
+var scratchpadReadDataCmd = &cobra.Command{
+	Use:   "read-data [agent_id] <entry_id>",
+	Short: "Read raw bytes (binary or text) from a scratchpad entry",
+	Long: `Retrieves the full raw bytes of a scratchpad entry from <ws_dir>/<agent_id>/scratchpad/ and writes them to stdout, so the output redirects straight to a file:
+  wackypub agent <agent_id> scratchpad read-data <entry_id> > file
+
+Arguments:
+  agent_id   Required. Identifies the agent directory (<ws_dir>/<agent_id>).
+  entry_id   Required. The scratchpad entry ID to read (legacy 4-char or 8-char slug).
+
+Works for both binary (.dat) and text entries (D125): stdout carries only the entry bytes; the detected mime type and byte size are reported on stderr. Entries above the server cap (default 25 MiB, agent.MaxScratchpadDataReadBytes) are refused with ResourceExhausted.`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		wsDir, err := GetWorkspaceDir()
+		if err != nil {
+			return err
+		}
+		sdk := newSDK(wsDir)
+
+		if len(args) < 2 {
+			return fmt.Errorf("agent_id and entry_id are required. Usage: wackypub agent <agent_id> scratchpad read-data <entry_id>")
+		}
+		agentID := args[0]
+		entryID := args[1]
+
+		client, cleanup, err := adkAgent.ResolveAgentClient(cmdCtx(cmd), sdk, agentID)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+
+		resp, err := client.GetScratchpadData(cmdCtx(cmd), &agentv1.GetScratchpadDataRequest{
+			AgentId:      agentID,
+			EntryId:      entryID,
+			WorkspaceDir: wsDir,
+		})
+		if err != nil {
+			return err
+		}
+
+		fmt.Fprintf(cmd.ErrOrStderr(), "mime_type=%s size=%d\n", resp.GetMimeType(), resp.GetSize())
+		_, err = cmd.OutOrStdout().Write(resp.GetData())
+		return err
+	},
+}
+
 var scratchpadDiffCmd = &cobra.Command{
 	Use:   "diff [agent_id] <before_id> <after_id>",
 	Short: "Unified diff between two scratchpad entries",
@@ -1609,6 +1654,8 @@ func executeAgentDispatcher(cmd *cobra.Command, args []string) error {
 				return scratchpadCreateCmd.RunE(cmd, rem)
 			case "read":
 				return scratchpadReadCmd.RunE(cmd, rem)
+			case "read-data":
+				return scratchpadReadDataCmd.RunE(cmd, rem)
 			case "diff":
 				return scratchpadDiffCmd.RunE(cmd, rem)
 			case "list":
@@ -1808,6 +1855,7 @@ func init() {
 
 	scratchpadCmd.AddCommand(scratchpadCreateCmd)
 	scratchpadCmd.AddCommand(scratchpadReadCmd)
+	scratchpadCmd.AddCommand(scratchpadReadDataCmd)
 	scratchpadCmd.AddCommand(scratchpadDiffCmd)
 	scratchpadCmd.AddCommand(scratchpadListCmd)
 	scratchpadCmd.AddCommand(scratchpadSearchCmd)

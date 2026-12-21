@@ -131,6 +131,13 @@ service AgentService {
   // Supports optional pagination via skip_lines and num_lines. Does not require the session lock.
   rpc GetScratchpad(GetScratchpadRequest) returns (GetScratchpadResponse);
 
+  // GetScratchpadData retrieves the raw bytes of a scratchpad entry - binary or text -
+  // with its detected mime type and size. This retires the old write-only stance on
+  // binary entries (D125): web clients need to render images and files that agents
+  // or wackydiscord stored. Entries larger than the server's read cap (default 25 MiB)
+  // are refused with ResourceExhausted. Does not require the session lock.
+  rpc GetScratchpadData(GetScratchpadDataRequest) returns (GetScratchpadDataResponse);
+
   // ListScratchpads lists metadata for all scratchpad entries present in the agent's scratchpad store.
   // Returns entries ordered chronologically along with current capacity metrics. Does not require the session lock.
   rpc ListScratchpads(ListScratchpadsRequest) returns (ListScratchpadsResponse);
@@ -742,13 +749,37 @@ message GetScratchpadRequest {
 message GetScratchpadResponse {
   // text contains the retrieved scratchpad content (or requested line range).
   //
-  // NOTE: binary entries (created via CreateScratchpadRequest.data) CANNOT be
-  // read back through this RPC - the response has no data field, and the
-  // store rejects reading a binary entry as text. Binary scratchpad creation
-  // is intentionally write-only over the protocol (wackydiscord's
-  // attachment path uses it that way); metadata (is_binary, mime_type, size)
-  // is available via ListScratchpads.
+  // NOTE: binary entries (created via CreateScratchpadRequest.data) are not
+  // delivered through this text RPC. Read them - or any entry, as raw bytes -
+  // via GetScratchpadData (D125); metadata (is_binary, mime_type, size) is
+  // available via ListScratchpads.
   string text = 1;
+}
+
+// GetScratchpadDataRequest specifies the scratchpad entry to read as raw bytes.
+message GetScratchpadDataRequest {
+  // agent_id identifies the agent owning the scratchpad entry. Required.
+  string agent_id = 1;
+
+  // entry_id is the identifier of the scratchpad entry to read. Required.
+  string entry_id = 2;
+
+  // workspace_dir is the filesystem path to the workspace root containing the agent.
+  // When empty, the SDK's configured default workspace directory is used.
+  string workspace_dir = 3;
+}
+
+// GetScratchpadDataResponse carries the entry's raw bytes.
+message GetScratchpadDataResponse {
+  // data is the full entry content, byte-for-byte, for both binary and text entries.
+  bytes data = 1;
+
+  // mime_type is the detected media type, using the same derivation as
+  // ListScratchpads: text/plain for text entries, header-sniffed for binary.
+  string mime_type = 2;
+
+  // size is the length of data in bytes.
+  int64 size = 3;
 }
 
 // ListScratchpadsRequest specifies parameters for listing scratchpad entries.

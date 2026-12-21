@@ -722,6 +722,7 @@ wackypub agent hooks <agent_id>
 ```bash
 wackypub agent <agent_id> scratchpad create [message]
 wackypub agent <agent_id> scratchpad read <entry_id> [--skip-lines N] [--num-lines M]
+wackypub agent <agent_id> scratchpad read-data <entry_id>
 wackypub agent <agent_id> scratchpad diff <before_id> <after_id>
 wackypub agent <agent_id> scratchpad list
 wackypub agent <agent_id> scratchpad search <entry_id> <query> [--regex] [--case-insensitive] [--max-results N]
@@ -729,6 +730,7 @@ wackypub agent <agent_id> scratchpad search <entry_id> <query> [--regex] [--case
 - CLI-level access to an agent's persistent scratchpad (`<ws_dir>/<agent_id>/scratchpad/`) (see DECISIONS.md D27).
 - `create`: accepts text via positional argument, `--message` flag, or piped stdin. Acquires session lock for atomic write.
 - `read`, `list`, `search`: pure reads against atomic temp-file replacement, executing without session lock.
+- `read-data`: reads the full raw bytes of an entry - binary or text (D125) - to stdout for redirection (`> file`); mime type and size go to stderr. Entries above the 25 MiB cap (D125) are refused with ResourceExhausted.
 - Supports both `wackypub agent <agent_id> scratchpad <subverb>` and `wackypub agent scratchpad <subverb> <agent_id>` syntaxes for positional arguments - but flags (`--skip-lines`, `--regex`, etc.) only work in the second form (`wackypub agent scratchpad <subverb> <agent_id> ... --flag`); see `skills/wackypub-a2a/SKILL.md`'s Flag Ordering Caveat.
 
 ### Workspace Diagnostics & Git Versioning (`workspace`)
