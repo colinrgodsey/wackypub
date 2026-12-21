@@ -346,7 +346,10 @@ func isRateLimitError(err error) bool {
 	if errors.As(err, &apiErr) && apiErr != nil && apiErr.StatusCode == http.StatusTooManyRequests {
 		return true
 	}
-	msg := strings.ToLower(err.Error())
+	// Strip URL/address forms before numeric checks, exactly like
+	// IsQualifyingFallbackError: ephemeral ports and dial errors carry stray
+	// digits (":44291"), so a transport error must not read as a rate limit.
+	msg := urlRegex.ReplaceAllString(strings.ToLower(err.Error()), " ")
 	return strings.Contains(msg, "429") || strings.Contains(msg, "rate limit") ||
 		strings.Contains(msg, "too many requests")
 }

@@ -376,7 +376,13 @@ func markBackendFailedUntil(cfg *RuntimeConfig, resetAt time.Time) {
 	backendFailedUntil[backendIdentity(cfg)] = resetAt
 }
 
-func markBackendFailedUntilIfRateLimit(cfg *RuntimeConfig, err error) {
+// markBackendFailedUntilIfRateLimit seeds the failed-until window on a
+// rate-limit failure. A provider-supplied reset hint is authoritative and
+// always seeds. Without a hint, a plain rate-limit 429 seeds a short default
+// window - but only when the chain has a fallback below this level
+// (hasFallback): a single-backend agent must stay usable on the next turn (job
+// wake, reply), not lock itself out for DefaultRetryAfterFailover over one 429.
+func markBackendFailedUntilIfRateLimit(cfg *RuntimeConfig, err error, hasFallback bool) {
 	if cfg == nil || err == nil {
 		return
 	}
@@ -384,7 +390,7 @@ func markBackendFailedUntilIfRateLimit(cfg *RuntimeConfig, err error) {
 		markBackendFailedUntil(cfg, resetAt)
 		return
 	}
-	if isRateLimitError(err) {
+	if hasFallback && isRateLimitError(err) {
 		markBackendFailedUntil(cfg, time.Now().Add(DefaultRetryAfterFailover))
 	}
 }
@@ -420,8 +426,8 @@ func (s *AgentSDK) markFailedUntil(cfg *RuntimeConfig, resetAt time.Time) {
 // default window (DefaultRetryAfterFailover) is used so the NEXT turn skips the
 // throttled backend rather than burning another 429 before falling back. Other
 // failures (transport, 5xx) stay unseeded - they may be transient.
-func (s *AgentSDK) markFailedUntilIfRateLimit(cfg *RuntimeConfig, err error) {
-	markBackendFailedUntilIfRateLimit(cfg, err)
+func (s *AgentSDK) markFailedUntilIfRateLimit(cfg *RuntimeConfig, err error, hasFallback bool) {
+	markBackendFailedUntilIfRateLimit(cfg, err, hasFallback)
 }
 
 // backendFailedUntilReset reports whether cfg is currently inside its failed-until window.
@@ -586,7 +592,7 @@ func (s *AgentSDK) runTurnWithRuntimeFallback(
 					// skips this backend instead of waiting for another fresh 429 (semantics 3,
 					// v1 in-memory). Reset metadata wins when the provider supplies it; a plain
 					// rate-limit 429 without a reset body seeds a short default window.
-					s.markFailedUntilIfRateLimit(levelCfg, lastErr)
+					s.markFailedUntilIfRateLimit(levelCfg, lastErr, level+1 < len(chain))
 					if !yieldedText && IsQualifyingFallbackError(lastErr) && level+1 < len(chain) {
 						// Zero-text mid-turn failover (semantics 1): nothing was emitted, so re-running
 						// the turn from scratch on the fallback is clean - no frankenstein risk.
@@ -1270,7 +1276,7 @@ func asideInternal(s *AgentSDK, ctx context.Context, workspaceDir, agentID, ques
 
 		for event, err := range r.Run(ctx, "user", asideSessionID, nil, agent.RunConfig{}) {
 			if err != nil {
-				s.markFailedUntilIfRateLimit(levelCfg, err)
+				s.markFailedUntilIfRateLimit(levelCfg, err, level+1 < len(asideChain))
 				if !yieldedText && IsQualifyingFallbackError(err) && level+1 < len(asideChain) {
 					for _, fn := range onWarning {
 						if fn != nil {

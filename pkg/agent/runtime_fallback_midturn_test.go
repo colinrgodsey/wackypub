@@ -215,6 +215,97 @@ func TestRuntimeFallback_RateLimitSeedsDefaultWindow(t *testing.T) {
 	}
 }
 
+// TestIsRateLimitError_IgnoresPortDigits pins the urlRegex stripping in
+// isRateLimitError: a dial/transport error to a host whose ephemeral port
+// contains "429" must not classify as a rate limit, mirroring
+// IsQualifyingFallbackError.
+func TestIsRateLimitError_IgnoresPortDigits(t *testing.T) {
+	// A real dial failure on a port whose digits contain 429.
+	transportErr := fmt.Errorf("dial tcp 127.0.0.1:44291: connect: connection refused")
+	if isRateLimitError(transportErr) {
+		t.Fatalf("dial error on :44291 classified as rate limit: %v", transportErr)
+	}
+	// And the URL-quoted form.
+	if isRateLimitError(fmt.Errorf("Post %q: dial tcp 127.0.0.1:44292: connect refused", "https://127.0.0.1:44292/v1")) {
+		t.Fatalf("quoted-URL dial error classified as rate limit")
+	}
+	// A genuine 429 text still classifies (no address digits involved).
+	if !isRateLimitError(fmt.Errorf("OpenAI API error: 429 Too Many Requests")) {
+		t.Fatalf("plain 429 not classified as rate limit")
+	}
+}
+
+// TestRuntimeFallback_SEEDEDSingleBackendStaysUsable pins the hasFallback guard:
+// a single-backend chain, a plain 429 (no reset hint), and the NEXT turn must
+// still reach the backend instead of being skipped as failed-until-reset.
+func TestRuntimeFallback_SingleBackendPlain429NextTurnReachesBackend(t *testing.T) {
+	var mu sync.Mutex
+	primaryCalls := 0
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		primaryCalls++
+		mu.Unlock()
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		// Plain 429, no reset-at body.
+		io.WriteString(w, `{"error":{"message":"Rate limit exceeded","type":"rate_limit_error"}}`)
+	}))
+	defer primary.Close()
+
+	// Single-backend chain: no fallback.
+	runtimeJSON := fmt.Sprintf(`{
+		"provider": "openai",
+		"endpoint": %q,
+		"model": "primary-model",
+		"apiKey": "test-key",
+		"maxRetries": 0,
+		"timeoutSeconds": 15
+	}`, primary.URL)
+	sdk, _ := setupFallbackAgent(t, runtimeJSON)
+	ctx := context.Background()
+
+	// Turn 1: plain 429 surfaces as a terminal error (no fallback to descend to).
+	var chunks1 []string
+	var gotErr error
+	for chunk, err := range sdk.addAndGenerateTurnStreamImpl(ctx, "fbagent", "q1", func(string) {}) {
+		if err != nil {
+			gotErr = err
+			break
+		}
+		chunks1 = append(chunks1, chunk)
+	}
+	if gotErr == nil {
+		t.Fatal("turn 1 should surface the 429 (no fallback), got nil")
+	}
+	if !IsQualifyingFallbackError(gotErr) {
+		t.Fatalf("turn 1 error should be qualifying 429, got: %v", gotErr)
+	}
+
+	// The seeded default window must NOT make the next turn skip the only backend.
+	mu.Lock()
+	before := primaryCalls
+	mu.Unlock()
+	var chunks2 []string
+	var warnings2 []string
+	for chunk, err := range sdk.addAndGenerateTurnStreamImpl(ctx, "fbagent", "q2", func(w string) { warnings2 = append(warnings2, w) }) {
+		if err != nil {
+			break
+		}
+		chunks2 = append(chunks2, chunk)
+	}
+	mu.Lock()
+	after := primaryCalls
+	mu.Unlock()
+	if after != before+1 {
+		t.Fatalf("single-backend turn 2 did not reach the backend (before=%d after=%d) - it was seeded into failed-until; warnings=%v",
+			before, after, warnings2)
+	}
+	if len(chunks2) != 0 {
+		t.Fatalf("turn 2 should have surfaced the 429 again (no fallback), got chunks %q", strings.Join(chunks2, ""))
+	}
+}
+
 // TestRuntimeFallback_SkipPrimaryUntilReset pins semantics 3: after a 429 with a reset hint,
 // the NEXT turn skips the failed primary and starts at the first fallback instead of burning
 // a turn on the still-down quota.
