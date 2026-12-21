@@ -128,7 +128,8 @@ Covered by cmd/token_file_test.go:
 
 The token file or environment may carry SEVERAL tokens, one per line, each
 `name:value` with the name used only for logging; a bare line is its own value
-with a generated name. An empty value or a duplicate name/value is refused at
+with a generated name. A token NAME cannot contain a colon (the split is on the
+first colon), so names are alphanumeric or dash. An empty value or a duplicate name/value is refused at
 parse time. Every face (gRPC, HTTPS /v1/rpc, WebSocket /v1/bridge) checks the
 whole set with a constant-time compare per token, and SIGHUP reloads the set via
 `reloadTokens` so a removed token stops being accepted and an added one starts

@@ -139,7 +139,9 @@ func TestServeTokenFile_GRPCAndFaces(t *testing.T) {
 	if err := os.WriteFile(file, []byte("a:one\nb:two\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_ = scmd.Process.Signal(syscall.SIGHUP)
+	if err := scmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatalf("SIGHUP: %v", err)
+	}
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if err := rpcFaceCall(t, wsAddr, "two"); err == nil {
@@ -150,11 +152,27 @@ func TestServeTokenFile_GRPCAndFaces(t *testing.T) {
 	if err := rpcFaceCall(t, wsAddr, "two"); err != nil {
 		t.Fatalf("second token on HTTPS face: %v", err)
 	}
+	gcTwo, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithPerRPCCredentials(perRPCToken{token: "two"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gcTwo.Close()
+	if _, err := agentv1.NewAgentServiceClient(gcTwo).ListAgents(ctx, &agentv1.ListAgentsRequest{}); err != nil {
+		t.Fatalf("gRPC face with second token: %v", err)
+	}
+	cliTwo := bridgeClient(t, t.TempDir(), "--remote", "ws://127.0.0.1:"+hostPort(wsAddr)+"/v1/bridge",
+		"--token-file", writeServeTokenFile(t, "two", 0o600), "--allow-insecure-plaintext")
+	if got, err := streamReply(t, cliTwo, "stdioagent", "hi"); err != nil || !strings.Contains(got, "token-file-ok") {
+		t.Fatalf("WS face with second token %q, error %v", got, err)
+	}
 	// Reload again: drop two, add three; the removed token is refused everywhere.
 	if err := os.WriteFile(file, []byte("a:one\nc:three\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_ = scmd.Process.Signal(syscall.SIGHUP)
+	if err := scmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatalf("SIGHUP: %v", err)
+	}
 	for time.Now().Before(deadline) {
 		if err := rpcFaceCall(t, wsAddr, "three"); err == nil {
 			if err := rpcFaceCall(t, wsAddr, "two"); err != nil {
@@ -168,6 +186,23 @@ func TestServeTokenFile_GRPCAndFaces(t *testing.T) {
 	}
 	if err := rpcFaceCall(t, wsAddr, "two"); err == nil {
 		t.Fatal("removed token still accepted")
+	}
+	gcThree, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithPerRPCCredentials(perRPCToken{token: "three"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gcThree.Close()
+	if _, err := agentv1.NewAgentServiceClient(gcThree).ListAgents(ctx, &agentv1.ListAgentsRequest{}); err != nil {
+		t.Fatalf("gRPC face with reloaded token: %v", err)
+	}
+	if _, err := agentv1.NewAgentServiceClient(gcTwo).ListAgents(ctx, &agentv1.ListAgentsRequest{}); err == nil {
+		t.Fatal("removed token still accepted on gRPC face")
+	}
+	cliThree := bridgeClient(t, t.TempDir(), "--remote", "ws://127.0.0.1:"+hostPort(wsAddr)+"/v1/bridge",
+		"--token-file", writeServeTokenFile(t, "three", 0o600), "--allow-insecure-plaintext")
+	if got, err := streamReply(t, cliThree, "stdioagent", "hi"); err != nil || !strings.Contains(got, "token-file-ok") {
+		t.Fatalf("WS face with reloaded token %q, error %v", got, err)
 	}
 }
 
