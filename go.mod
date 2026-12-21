@@ -2,6 +2,8 @@ module github.com/colinrgodsey/wackypub
 
 go 1.26.6
 
+toolchain go1.26.12
+
 require (
 	github.com/achetronic/adk-utils-go v0.23.1-0.20260810132742-1f0a646bcdfd
 	github.com/anmitsu/go-shlex v0.0.0-20200514113438-38f4b401e2be

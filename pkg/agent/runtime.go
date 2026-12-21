@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -272,6 +273,21 @@ var urlRegex = regexp.MustCompile(`\"https?://[^\"]+\"|https?://[^\s\"]+|\d{1,3}
 func IsQualifyingFallbackError(err error) bool {
 	if err == nil {
 		return false
+	}
+	// openai-go 3.71+ stopped putting the provider message into Error(), but the
+	// structured error still carries the HTTP status code. Classify by that first
+	// so a real adapter error is decided on the field the server actually set,
+	// and fall back to the formatted text for non-OpenAI errors.
+	var apiErr *openai.Error
+	if errors.As(err, &apiErr) && apiErr != nil && apiErr.StatusCode != 0 {
+		switch {
+		case apiErr.StatusCode == http.StatusTooManyRequests:
+			return true
+		case apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden:
+			return false
+		case apiErr.StatusCode >= 500 && apiErr.StatusCode <= 599:
+			return true
+		}
 	}
 	msg := strings.ToLower(err.Error())
 
