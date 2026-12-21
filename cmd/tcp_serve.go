@@ -150,7 +150,7 @@ func checkToken(ctx context.Context, tokens []ServeToken) error {
 	}
 	vals := md.Get("authorization")
 	for _, v := range vals {
-		if bearerMatchesAny(v, tokens) {
+		if _, ok := bearerMatchesAny(v, tokens); ok {
 			return nil
 		}
 	}
@@ -263,7 +263,7 @@ apply to --listen only.`,
 				}
 				ctx := metadata.NewIncomingContext(r.Context(), md)
 				st := &rpcStream{ctx: ctx, w: w, mu: mu, body: body}
-				if !bearerMatchesAny(r.Header.Get("Authorization"), tokens) {
+				if _, ok := bearerMatchesAny(r.Header.Get("Authorization"), tokens); !ok {
 					writeRPCFrame(w, st.mu, rpcFrameStatus, statusBytes(codes.Unauthenticated, "unauthorized"))
 					return
 				}

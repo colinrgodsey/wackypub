@@ -206,7 +206,7 @@ func listenWS(addr string, tokens []ServeToken, rpc func(w http.ResponseWriter, 
 
 func (l *wsListener) upgrade(w http.ResponseWriter, r *http.Request, tokens []ServeToken) {
 	switch {
-	case !bearerMatchesAny(r.Header.Get("Authorization"), tokens):
+	case func() bool { _, ok := bearerMatchesAny(r.Header.Get("Authorization"), tokens); return !ok }():
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	case r.Method != http.MethodGet:
@@ -275,13 +275,13 @@ func bearerMatches(header, token string) bool {
 
 // bearerMatchesAny reports whether the header matches any of the tokens, comparing each
 // in constant time.
-func bearerMatchesAny(header string, tokens []ServeToken) bool {
+func bearerMatchesAny(header string, tokens []ServeToken) (ServeToken, bool) {
 	for _, t := range tokens {
 		if bearerMatches(header, t.Value) {
-			return true
+			return t, true
 		}
 	}
-	return false
+	return ServeToken{}, false
 }
 
 // parseWSRemote reports whether remote is a WebSocket URL, and validates it if so.
@@ -336,7 +336,7 @@ const (
 // rpcHandler serves POST /v1/rpc/<service>/<method> with the raw request body and
 // a streamed reply. token is checked before anything else runs.
 func (l *wsListener) rpcHandler(w http.ResponseWriter, r *http.Request, tokens []ServeToken) {
-	if !bearerMatchesAny(r.Header.Get("Authorization"), tokens) {
+	if _, ok := bearerMatchesAny(r.Header.Get("Authorization"), tokens); !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}

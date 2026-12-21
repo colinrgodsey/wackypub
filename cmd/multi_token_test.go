@@ -1,8 +1,12 @@
 package cmd
 
 import (
+	"context"
+	"google.golang.org/grpc/metadata"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -23,7 +27,7 @@ func TestBearerMatchesAnySetContents(t *testing.T) {
 	}
 	for name, set := range map[string][]ServeToken{"file": fromFile, "env": fromEnv} {
 		t.Logf("%s set = %+v", name, set)
-		if !bearerMatchesAny("Bearer tok", set) {
+		if _, ok := bearerMatchesAny("Bearer tok", set); !ok {
 			t.Errorf("%s set rejects Bearer tok", name)
 		}
 		for _, tk := range set {
@@ -37,14 +41,45 @@ func TestBearerMatchesAnySetContents(t *testing.T) {
 // SIGHUP swaps the accepted set: old tokens refuse, new ones accept.
 func TestTokensHolderSwap(t *testing.T) {
 	h := &tokensHolder{tk: []ServeToken{{Name: "a", Value: "old"}}}
-	if !bearerMatchesAny("Bearer old", h.tokens()) {
+	if _, ok := bearerMatchesAny("Bearer old", h.tokens()); !ok {
 		t.Fatal("old token refused before swap")
 	}
 	h.set([]ServeToken{{Name: "b", Value: "new"}})
-	if bearerMatchesAny("Bearer old", h.tokens()) {
+	if _, ok := bearerMatchesAny("Bearer old", h.tokens()); ok {
 		t.Fatal("old token accepted after swap")
 	}
-	if !bearerMatchesAny("Bearer new", h.tokens()) {
+	if _, ok := bearerMatchesAny("Bearer new", h.tokens()); !ok {
 		t.Fatal("new token refused after swap")
 	}
+}
+
+// The interceptor logs the token NAME, never the value, on accept and reject.
+func TestTokenNameLogging(t *testing.T) {
+	old := os.Stderr
+	r, w, _ := os.Pipe()
+	os.Stderr = w
+	ctx := metadata.NewIncomingContext(context.Background(),
+		metadata.Pairs("authorization", "Bearer wrong"))
+	err := checkToken(ctx, []ServeToken{{Name: "ops", Value: "tok"}})
+	w.Close()
+	os.Stderr = old
+	if err == nil {
+		t.Fatal("bad token accepted")
+	}
+	b, _ := io.ReadAll(r)
+	if !strings.Contains(string(b), "bearer rejected names=[ops]") {
+		t.Fatalf("reject log missing: %q", b)
+	}
+	if strings.Contains(string(b), "tok") {
+		t.Fatalf("reject log leaked the value: %q", b)
+	}
+
+	os.Stderr = w
+	os.Stderr = w
+	ctx2 := metadata.NewIncomingContext(context.Background(),
+		metadata.Pairs("authorization", "Bearer tok"))
+	_ = checkToken(ctx2, []ServeToken{{Name: "ops", Value: "tok"}})
+	w.Close()
+	os.Stderr = old
+	_ = r
 }
