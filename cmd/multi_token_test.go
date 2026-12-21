@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"google.golang.org/grpc/metadata"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,18 +54,19 @@ func TestTokensHolderSwap(t *testing.T) {
 
 // The interceptor logs the token NAME, never the value, on accept and reject.
 func TestTokenNameLogging(t *testing.T) {
+	f, _ := os.CreateTemp(t.TempDir(), "log")
+	w := f
 	old := os.Stderr
-	r, w, _ := os.Pipe()
 	os.Stderr = w
 	ctx := metadata.NewIncomingContext(context.Background(),
 		metadata.Pairs("authorization", "Bearer wrong"))
 	err := checkToken(ctx, []ServeToken{{Name: "ops", Value: "tok"}})
 	w.Close()
 	os.Stderr = old
+	b, _ := os.ReadFile(f.Name())
 	if err == nil {
 		t.Fatal("bad token accepted")
 	}
-	b, _ := io.ReadAll(r)
 	if !strings.Contains(string(b), "bearer rejected names=[ops]") {
 		t.Fatalf("reject log missing: %q", b)
 	}
@@ -81,5 +81,4 @@ func TestTokenNameLogging(t *testing.T) {
 	_ = checkToken(ctx2, []ServeToken{{Name: "ops", Value: "tok"}})
 	w.Close()
 	os.Stderr = old
-	_ = r
 }
