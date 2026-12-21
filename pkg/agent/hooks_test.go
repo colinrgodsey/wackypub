@@ -870,12 +870,12 @@ printf '{"action":{"type":"bogus_directive","output":"ignored"}}\n'
 	})
 }
 
-// TestPhoebeProbeActionPrecedence pins P2 event-aware action coherence:
+// TestProbeActionPrecedence pins P2 event-aware action coherence:
 //   - A valid-but-unhonored action emitted by an earlier hook must emit a warning,
 //     be ignored (never setting Action or appending to Actions), and NEVER break/truncate
 //     the chain.
 //   - Only an action in the event's honored action set may claim or break the chain.
-func TestPhoebeProbeActionPrecedence(t *testing.T) {
+func TestProbeActionPrecedence(t *testing.T) {
 	t.Run("pre-run-command: 00=continue(unhonored) 01=short_circuit(CLAIMED) 02=witness", func(t *testing.T) {
 		wsDir := t.TempDir()
 		agentDir := filepath.Join(wsDir, "probe_pre")

@@ -746,7 +746,7 @@ func (s *AgentSDK) GenerateTurnStream(req *agentv1.GenerateTurnStreamRequest, st
 	// M1 liveness: the impl iterator is pulled on its own goroutine so the handler can select
 	// on sink.Notify() while a tool is still running. ADK yields nothing between the model
 	// response carrying the functionCall and tool completion, so a between-chunks drain alone
-	// would defer the announce until the tool finishes (Phoebe M1). The push signal wakes the
+	// would defer the announce until the tool finishes (announce ordering). The push signal wakes the
 	// handler immediately; the handler is the ONLY goroutine that sends on the stream.
 	type genItem struct {
 		chunk string
@@ -828,7 +828,7 @@ func (s *AgentSDK) GenerateTurnStream(req *agentv1.GenerateTurnStreamRequest, st
 			if it.err != nil {
 				return it.err
 			}
-			// Drain before text send: tool events are flush boundaries (Phoebe coalescing
+			// Drain before text send: tool events are flush boundaries (coalescing
 			// invariant), so any events recorded before this chunk ship ahead of it.
 			if events := sink.Drain(); len(events) > 0 {
 				if err := sendGenToolEvents(stream, events); err != nil {
@@ -1071,7 +1071,7 @@ type asideTurnResult struct {
 // (cache-prefix identity preserved) but tool INVOCATION is denied via the compaction deny
 // machinery - a functionCall emits a completable denial, never an execution.
 //
-// Side-effect contract (archon): NOTHING persists. No session lock is taken (copy-on-read
+// Side-effect contract (side-effect contract): NOTHING persists. No session lock is taken (copy-on-read
 // snapshot, never the exclusive turn lock, so a live turn is never blocked), no session.jsonl
 // append, no MEMORY.md update, no scratchpad writes, no workspace git/trace events, no
 // post-turn hooks, no compaction self-trigger. Usage is returned as metadata only.
@@ -1121,7 +1121,7 @@ func asideInternal(s *AgentSDK, ctx context.Context, workspaceDir, agentID, ques
 		yield("", fmt.Errorf("agent directory %s does not exist", agentDir))
 		return fmt.Errorf("agent directory %s does not exist", agentDir)
 	}
-	// NO AcquireSessionLock: aside must never block a live turn (archon lock discipline). The
+	// NO AcquireSessionLock: aside must never block a live turn (lock discipline). The
 	// snapshot below is a copy-on-read of whatever the file currently contains.
 
 	fa, err := LoadFolderAgentWithHookEnv(workspaceDir, agentID, a2aMeta, nil, s.MaxToolTurns, s.CommandTimeoutSeconds)
@@ -1175,7 +1175,7 @@ func asideInternal(s *AgentSDK, ctx context.Context, workspaceDir, agentID, ques
 	tracker := &TurnUsageTracker{}
 	// Aside is denied-only for tool visibility: the fork never executes tools, but it still
 	// emits tool_call announce + denied update events so clients see the denials uniformly.
-	// The sink is deliberately journal-free - asides never persist (archon side-effect
+	// The sink is deliberately journal-free - asides never persist (side-effect
 	// contract), so the events are stream-visible only.
 	asideSink := NewToolEventSink()
 	asideAgent, err := BuildADKAgentWithConfigAndTrackerForCompactionWithSink(fa.AgentID, fa.SystemPrompt, fa.MaxToolTurns, fa.RuntimeConfig, fa.Model, fa.AgentDir, tracker, &denials, asideSink, fa.Tools...)
@@ -1458,7 +1458,7 @@ func (s *AgentSDK) AddAndGenerateTurnStream(req *agentv1.AddAndGenerateTurnStrea
 			if it.err != nil {
 				return it.err
 			}
-			// Drain before text send: tool events are flush boundaries (Phoebe coalescing
+			// Drain before text send: tool events are flush boundaries (coalescing
 			// invariant), so any events recorded before this chunk ship ahead of it.
 			if events := sink.Drain(); len(events) > 0 {
 				if err := sendAAGToolEvents(stream, events); err != nil {

@@ -379,7 +379,7 @@ func indexOf(s, sub string) int {
 	return -1
 }
 
-// TestStdioServe_ExplicitWorkspaceOverride pins phoebe's hard requirement: the
+// TestStdioServe_ExplicitWorkspaceOverride pins the hard requirement: the
 // served SDK must honor an explicit workspace_dir on each request, even when
 // the child was spawned in a DIFFERENT workspace root (CWD inference stays the
 // default; the override is the contract the decoupled bot relies on).

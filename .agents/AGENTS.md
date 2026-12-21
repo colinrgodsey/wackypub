@@ -22,7 +22,7 @@ Agent guidelines for working in the `WackyPub` repository.
 ## Wiki mirror: publish cadence and pre-push scan
 
 The public wiki ([Decisions index](https://github.com/colinrgodsey/wackypub/wiki/Decisions)) is a
-generated mirror of GitKB, maintained by the archivist agent (`barnaby`). GitKB is the source of
+generated mirror of GitKB, maintained by a mirror agent. GitKB is the source of
 truth: wiki pages are regenerated from GitKB documents and are never hand-edited. Only decision and
 ADR documents are mirrored; task documents, with their acceptance criteria and incident detail, stay
 in GitKB and are not published.
