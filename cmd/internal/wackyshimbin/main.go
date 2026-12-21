@@ -14,6 +14,8 @@ import (
 	agentv1 "github.com/colinrgodsey/wackypub/pkg/agent/v1"
 	"github.com/colinrgodsey/wackypub/pkg/stdio"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type shimImpl struct {
@@ -42,6 +44,22 @@ func (s *shimImpl) ReadSession(ctx context.Context, req *agentv1.ReadSessionRequ
 				},
 			},
 		},
+	}, nil
+}
+
+func (s *shimImpl) GetScratchpadData(ctx context.Context, req *agentv1.GetScratchpadDataRequest) (*agentv1.GetScratchpadDataResponse, error) {
+	if s.behavior != "scratchdata" {
+		return nil, status.Error(codes.Unimplemented, "GetScratchpadData is only served by the scratchdata behavior")
+	}
+	const size = 5 << 20 // over grpc-go's 4 MiB client receive default
+	data := make([]byte, size)
+	for i := range data {
+		data[i] = byte(i % 251)
+	}
+	return &agentv1.GetScratchpadDataResponse{
+		Data:     data,
+		MimeType: "application/octet-stream",
+		Size:     int64(size),
 	}, nil
 }
 

@@ -24,6 +24,13 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// MaxGrpcMessageBytes is the maximum gRPC message size on every face of the
+// agent service - tcp-serve, tcp-bridge, and the local bridge client - so no
+// face can accept or refuse a message the others will not (D125). Without it
+// the local client stays at grpc-go's 4 MiB receive default while the servers
+// allow 50 MiB.
+const MaxGrpcMessageBytes = 50 << 20
+
 var (
 	// ErrBridgeCommandNotFound indicates the bridge executable configured in REMOTE_MANIFEST does not exist.
 	ErrBridgeCommandNotFound = errors.New("bridge command not found")
@@ -205,6 +212,7 @@ func dialBridgeConn(ctx context.Context, wsDir, agentID string, route RemoteRout
 		"passthrough:///"+agentID,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithContextDialer(dialer),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(MaxGrpcMessageBytes), grpc.MaxCallSendMsgSize(MaxGrpcMessageBytes)),
 		grpc.WithUnaryInterceptor(unaryInterceptor),
 		grpc.WithStreamInterceptor(streamInterceptor),
 	)

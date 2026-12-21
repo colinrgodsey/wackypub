@@ -491,7 +491,6 @@ func GetScratchpad(agentDir string, id string, skipLines *int, numLines *int) (s
 	return out, nil
 }
 
-// ListScratchpads returns metadata items for all live entries in <agentDir>/scratchpad/ ordered by mtime ascending.
 // MaxScratchpadDataReadBytes caps a single GetScratchpadData response (D125).
 // Entries above the cap are refused rather than streamed: the protocol stays
 // unary, and the cap keeps one response under the gRPC message ceiling.
@@ -544,6 +543,7 @@ func GetScratchpadData(agentDir, agentID, id string) ([]byte, string, error) {
 	return data, mimeType, nil
 }
 
+// ListScratchpads returns metadata items for all live entries in <agentDir>/scratchpad/ ordered by mtime ascending.
 func ListScratchpads(agentDir string) ([]ScratchpadItem, int, int, error) {
 	spDir := filepath.Join(agentDir, ScratchpadDirName)
 	entries, err := os.ReadDir(spDir)
