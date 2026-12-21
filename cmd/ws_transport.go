@@ -178,7 +178,7 @@ type wsListener struct {
 // listenWS starts the HTTP side of the WebSocket listener. token must not be empty.
 func listenWS(addr string, holder *tokensHolder, rpc func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops string, token string)) (*wsListener, error) {
 	if len(holder.tokens()) == 0 {
-		return nil, fmt.Errorf("--ws-listen requires %s, also on loopback: it is meant to be published by a reverse proxy", serveTokenEnv)
+		return nil, fmt.Errorf("--ws-listen requires a bearer token (--token-file or %s), even on loopback: it is meant to be published by a reverse proxy", serveTokenEnv)
 	}
 	tcp, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -381,9 +381,7 @@ func (l *wsListener) rpcHandler(w http.ResponseWriter, r *http.Request, holder *
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if os.Getenv("WACKYPUB_LOG_TOKENS") != "" {
-		fmt.Fprintf(os.Stderr, "tcp-serve: bearer accepted name=%s\n", t.Name)
-	}
+	fmt.Fprintf(os.Stderr, "tcp-serve: bearer accepted name=%s\n", t.Name)
 	l.rpc(w, r, meth, body, r.Header.Get("wackypub-bridge-hops"), t.Value)
 }
 

@@ -868,9 +868,9 @@ func CheckAndCompactSessionWithFallback(ctx context.Context, agentDir string, ru
 				if err != nil {
 					attemptErr = err
 					lastErr = err
-					if resetAt, ok := ParseQuotaResetHint(err); ok {
-						markBackendFailedUntil(levelCfg, resetAt)
-					}
+					// Seed the failed-until window on a rate-limit failure: a compaction
+					// attempt re-running a throttled backend costs the same 429 as a turn.
+					markBackendFailedUntilIfRateLimit(levelCfg, err, level+1 < len(chain))
 					if attemptAddendum == "" && IsQualifyingFallbackError(err) && level+1 < len(chain) {
 						// Nothing emitted this attempt: re-run the summary from scratch on the
 						// next backend is clean - no frankenstein memory risk. A transport

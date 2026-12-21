@@ -334,6 +334,26 @@ func IsQualifyingFallbackError(err error) bool {
 	return false
 }
 
+// isRateLimitError reports whether err is a quota/rate-limit-class error: HTTP
+// 429 (preferred via the structured OpenAI error when available) or the textual
+// markers. Transport failures and 5xx are NOT rate limits - they may be
+// transient, so they must not seed a failed-until window.
+func isRateLimitError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr *openai.Error
+	if errors.As(err, &apiErr) && apiErr != nil && apiErr.StatusCode == http.StatusTooManyRequests {
+		return true
+	}
+	// Strip URL/address forms before numeric checks, exactly like
+	// IsQualifyingFallbackError: ephemeral ports and dial errors carry stray
+	// digits (":44291"), so a transport error must not read as a rate limit.
+	msg := urlRegex.ReplaceAllString(strings.ToLower(err.Error()), " ")
+	return strings.Contains(msg, "429") || strings.Contains(msg, "rate limit") ||
+		strings.Contains(msg, "too many requests")
+}
+
 // LoadRuntimeConfigFile reads and unmarshals a RuntimeConfig from an explicit file path (D84).
 // Resolves symlinks, expands environment variables (${VAR} / $VAR), and sets default provider.
 // Returns an error if the file is absent, unreadable, or invalid JSON (no bundled-default fallback).

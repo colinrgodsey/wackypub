@@ -97,8 +97,8 @@ func resolveServeToken(tokenFile string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("token file: %w", err)
 		}
-		if m := info.Mode() & 0o044; m != 0 {
-			return "", fmt.Errorf("token file %s is readable by other users (mode 0%o); chmod it to 0600 before use", tokenFile, info.Mode())
+		if m := info.Mode() & 0o077; m != 0 {
+			return "", fmt.Errorf("token file %s is readable or writable by group/other users (mode 0%o); chmod it to 0600 before use", tokenFile, info.Mode())
 		}
 		b, err := os.ReadFile(tokenFile)
 		if err != nil {
@@ -159,9 +159,7 @@ func checkToken(ctx context.Context, tokens []ServeToken) error {
 	vals := md.Get("authorization")
 	for _, v := range vals {
 		if t, ok := bearerMatchesAny(v, tokens); ok {
-			if os.Getenv("WACKYPUB_LOG_TOKENS") != "" {
-				fmt.Fprintf(os.Stderr, "tcp-serve: bearer accepted name=%s\n", t.Name)
-			}
+			fmt.Fprintf(os.Stderr, "tcp-serve: bearer accepted name=%s\n", t.Name)
 			return nil
 		}
 	}
