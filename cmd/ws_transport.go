@@ -273,6 +273,17 @@ func bearerMatches(header, token string) bool {
 	return subtle.ConstantTimeCompare([]byte(header), []byte("Bearer "+token)) == 1
 }
 
+// bearerMatchesAny reports whether the header matches any of the tokens, comparing each
+// in constant time.
+func bearerMatchesAny(header string, tokens []string) bool {
+	for _, t := range tokens {
+		if bearerMatches(header, t) {
+			return true
+		}
+	}
+	return false
+}
+
 // parseWSRemote reports whether remote is a WebSocket URL, and validates it if so.
 func parseWSRemote(remote string) (*url.URL, bool, error) {
 	if !strings.HasPrefix(remote, "ws://") && !strings.HasPrefix(remote, "wss://") {

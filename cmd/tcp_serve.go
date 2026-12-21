@@ -50,6 +50,26 @@ const serveTokenEnv = "WACKYPUB_SERVE_TOKEN"
 // acceptable mode). Whichever source supplied the token, it is unset right
 // after reading so agent tool children and bridge processes (built from
 // os.Environ in childEnv/bridgeEnv) never inherit it.
+// resolveServeTokens resolves the bearer tokens for tcp-serve. A token file or the
+// environment may carry several tokens, one per line; each is authorised independently.
+// A single token behaves exactly as before.
+func resolveServeTokens(tokenFile string) ([]string, error) {
+	tokens, err := resolveServeToken(tokenFile)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, line := range strings.Split(tokens, "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			out = append(out, t)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
 func resolveServeToken(tokenFile string) (string, error) {
 	var token string
 	if tokenFile != "" {
@@ -89,9 +109,9 @@ func isLoopback(addr string) bool {
 
 // tokenInterceptor enforces the bearer token for every RPC when one is set.
 // When no token is configured (loopback default), no check is applied.
-func tokenInterceptor(token string) grpc.UnaryServerInterceptor {
+func tokenInterceptor(tokens []string) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if err := checkToken(ctx, token); err != nil {
+		if err := checkToken(ctx, tokens); err != nil {
 			return nil, err
 		}
 		return handler(ctx, req)
@@ -99,17 +119,17 @@ func tokenInterceptor(token string) grpc.UnaryServerInterceptor {
 }
 
 // tokenStreamInterceptor enforces the bearer token for streaming RPCs.
-func tokenStreamInterceptor(token string) grpc.StreamServerInterceptor {
+func tokenStreamInterceptor(tokens []string) grpc.StreamServerInterceptor {
 	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		if err := checkToken(ss.Context(), token); err != nil {
+		if err := checkToken(ss.Context(), tokens); err != nil {
 			return err
 		}
 		return handler(srv, ss)
 	}
 }
 
-func checkToken(ctx context.Context, token string) error {
-	if token == "" {
+func checkToken(ctx context.Context, tokens []string) error {
+	if len(tokens) == 0 {
 		return nil
 	}
 	md, ok := metadata.FromIncomingContext(ctx)
@@ -118,7 +138,7 @@ func checkToken(ctx context.Context, token string) error {
 	}
 	vals := md.Get("authorization")
 	for _, v := range vals {
-		if bearerMatches(v, token) {
+		if bearerMatchesAny(v, tokens) {
 			return nil
 		}
 	}
@@ -178,11 +198,11 @@ apply to --listen only.`,
 			return fmt.Errorf("resolve workspace: %w", err)
 		}
 
-		token, err := resolveServeToken(serveTokenFile)
+		tokens, err := resolveServeTokens(serveTokenFile)
 		if err != nil {
 			return err
 		}
-		if !isLoopback(listenAddr) && token == "" {
+		if !isLoopback(listenAddr) && len(tokens) == 0 {
 			return fmt.Errorf("refusing to bind non-loopback %s without %s or --token-file: remote serving requires a bearer token", listenAddr, serveTokenEnv)
 		}
 
@@ -206,8 +226,8 @@ apply to --listen only.`,
 		router.Boundary = true
 		serverOpts = append(serverOpts,
 			router.UnknownServiceHandler(),
-			grpc.ChainUnaryInterceptor(tokenInterceptor(token)),
-			grpc.ChainStreamInterceptor(tokenStreamInterceptor(token)),
+			grpc.ChainUnaryInterceptor(tokenInterceptor(tokens)),
+			grpc.ChainStreamInterceptor(tokenStreamInterceptor(tokens)),
 		)
 		// Same service and checks on both listeners; only the TCP one does TLS itself.
 		var wsServer *grpc.Server
@@ -241,7 +261,7 @@ apply to --listen only.`,
 				stop()
 				st.finish(err)
 			}
-			if wsLis, err = listenWS(wsListenAddr, token, rpcFn); err != nil {
+			if wsLis, err = listenWS(wsListenAddr, firstToken(tokens), rpcFn); err != nil {
 				return err
 			}
 			defer wsLis.Close()
@@ -571,3 +591,10 @@ func startRPCHeartbeat(w http.ResponseWriter, mu *sync.Mutex) func() {
 
 // wsHeartbeatEvery is the heartbeat interval on the RPC face.
 var wsHeartbeatEvery = 15 * time.Second
+
+func firstToken(tokens []string) string {
+	if len(tokens) == 0 {
+		return ""
+	}
+	return tokens[0]
+}
