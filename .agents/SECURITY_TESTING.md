@@ -115,15 +115,17 @@ tcp-serve sets RoutingServer.Boundary, which makes the served workspace a real b
 tcp-serve reads its bearer token from `--token-file` (a 0600 file, which wins)
 or `WACKYPUB_SERVE_TOKEN`, then removes it from its own environment before
 anything else runs, so agent tool children and bridge processes built from
-`os.Environ` never inherit it. A token file other users can read (mode wider
-than 0600) is refused at startup before it is used.
+`os.Environ` never inherit it. A token file that group or other users can read
+or write (any of the 0o077 bits set, i.e. anything wider than 0600) is refused
+at startup before it is used.
 
 Covered by cmd/token_file_test.go:
 - TestServeTokenFile_GRPCAndFaces: `--token-file` (no env var) authenticates
   the gRPC port, the HTTPS /v1/rpc face, and the WebSocket /v1/bridge face;
-  a caller without the token is Unauthenticated.
-- TestServeTokenFile_WorldReadableRefused: a 0644 token file is refused with a
-  clear message naming the mode.
+  a caller without the token is Unauthenticated. Also verifies the removed
+  token is refused on every face after a SIGHUP reload.
+- TestServeTokenFile_WorldReadableRefused: 0644, 0640 and 0620 token files are
+  refused with a clear message naming the mode (mask 0o077, not just world).
 
 
 The token file or environment may carry SEVERAL tokens, one per line, each

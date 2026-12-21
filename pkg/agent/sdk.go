@@ -376,6 +376,19 @@ func markBackendFailedUntil(cfg *RuntimeConfig, resetAt time.Time) {
 	backendFailedUntil[backendIdentity(cfg)] = resetAt
 }
 
+func markBackendFailedUntilIfRateLimit(cfg *RuntimeConfig, err error) {
+	if cfg == nil || err == nil {
+		return
+	}
+	if resetAt, ok := ParseQuotaResetHint(err); ok {
+		markBackendFailedUntil(cfg, resetAt)
+		return
+	}
+	if isRateLimitError(err) {
+		markBackendFailedUntil(cfg, time.Now().Add(DefaultRetryAfterFailover))
+	}
+}
+
 func backendFailedUntilReset(cfg *RuntimeConfig) bool {
 	if cfg == nil {
 		return false
@@ -399,6 +412,16 @@ func backendFailedUntilReset(cfg *RuntimeConfig) bool {
 // first fallback instead of retrying a backend that is provably down until reset.
 func (s *AgentSDK) markFailedUntil(cfg *RuntimeConfig, resetAt time.Time) {
 	markBackendFailedUntil(cfg, resetAt)
+}
+
+// markFailedUntilIfRateLimit seeds the failed-until window when a turn's failure
+// is a rate-limit class (HTTP 429 / quota), even when the provider gave no
+// explicit reset-at body: the reset hint wins when present, otherwise a short
+// default window (DefaultRetryAfterFailover) is used so the NEXT turn skips the
+// throttled backend rather than burning another 429 before falling back. Other
+// failures (transport, 5xx) stay unseeded - they may be transient.
+func (s *AgentSDK) markFailedUntilIfRateLimit(cfg *RuntimeConfig, err error) {
+	markBackendFailedUntilIfRateLimit(cfg, err)
 }
 
 // backendFailedUntilReset reports whether cfg is currently inside its failed-until window.
@@ -559,11 +582,11 @@ func (s *AgentSDK) runTurnWithRuntimeFallback(
 					} else {
 						lastErr = it.err
 					}
-					// Record quota-reset metadata when the provider supplies it, so the NEXT turn
-					// skips this backend instead of waiting for another fresh 429 (semantics 3, v1 in-memory).
-					if resetAt, ok := ParseQuotaResetHint(lastErr); ok {
-						s.markFailedUntil(levelCfg, resetAt)
-					}
+					// Record the failed-until window on a rate-limit failure so the NEXT turn
+					// skips this backend instead of waiting for another fresh 429 (semantics 3,
+					// v1 in-memory). Reset metadata wins when the provider supplies it; a plain
+					// rate-limit 429 without a reset body seeds a short default window.
+					s.markFailedUntilIfRateLimit(levelCfg, lastErr)
 					if !yieldedText && IsQualifyingFallbackError(lastErr) && level+1 < len(chain) {
 						// Zero-text mid-turn failover (semantics 1): nothing was emitted, so re-running
 						// the turn from scratch on the fallback is clean - no frankenstein risk.
@@ -1247,9 +1270,7 @@ func asideInternal(s *AgentSDK, ctx context.Context, workspaceDir, agentID, ques
 
 		for event, err := range r.Run(ctx, "user", asideSessionID, nil, agent.RunConfig{}) {
 			if err != nil {
-				if resetAt, ok := ParseQuotaResetHint(err); ok {
-					markBackendFailedUntil(levelCfg, resetAt)
-				}
+				s.markFailedUntilIfRateLimit(levelCfg, err)
 				if !yieldedText && IsQualifyingFallbackError(err) && level+1 < len(asideChain) {
 					for _, fn := range onWarning {
 						if fn != nil {

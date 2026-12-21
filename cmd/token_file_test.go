@@ -193,16 +193,29 @@ func TestServeTokenFile_GRPCAndFaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gcThree.Close()
-	if _, err := agentv1.NewAgentServiceClient(gcThree).ListAgents(ctx, &agentv1.ListAgentsRequest{}); err != nil {
+	// The 5s context from the top of the test has elapsed through the reload
+	// poll loops; use a fresh one for each post-reload RPC.
+	ctxThree, cancelThree := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelThree()
+	if _, err := agentv1.NewAgentServiceClient(gcThree).ListAgents(ctxThree, &agentv1.ListAgentsRequest{}); err != nil {
 		t.Fatalf("gRPC face with reloaded token: %v", err)
 	}
-	if _, err := agentv1.NewAgentServiceClient(gcTwo).ListAgents(ctx, &agentv1.ListAgentsRequest{}); err == nil {
+	ctxRemoved, cancelRemoved := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelRemoved()
+	if _, err := agentv1.NewAgentServiceClient(gcTwo).ListAgents(ctxRemoved, &agentv1.ListAgentsRequest{}); err == nil {
 		t.Fatal("removed token still accepted on gRPC face")
 	}
 	cliThree := bridgeClient(t, t.TempDir(), "--remote", "ws://127.0.0.1:"+hostPort(wsAddr)+"/v1/bridge",
 		"--token-file", writeServeTokenFile(t, "three", 0o600), "--allow-insecure-plaintext")
 	if got, err := streamReply(t, cliThree, "stdioagent", "hi"); err != nil || !strings.Contains(got, "token-file-ok") {
 		t.Fatalf("WS face with reloaded token %q, error %v", got, err)
+	}
+	// WS face must refuse the removed token after the second reload, like gRPC
+	// and /v1/rpc already do.
+	cliRemoved := bridgeClient(t, t.TempDir(), "--remote", "ws://127.0.0.1:"+hostPort(wsAddr)+"/v1/bridge",
+		"--token-file", writeServeTokenFile(t, "two", 0o600), "--allow-insecure-plaintext")
+	if got, err := streamReply(t, cliRemoved, "stdioagent", "hi"); err == nil {
+		t.Fatalf("WS face accepted removed token, reply %q", got)
 	}
 }
 
@@ -214,28 +227,47 @@ func hostPort(addr string) string {
 	return port
 }
 
-// TestServeTokenFile_WorldReadableRefused pins the mode check: a file other
-// users can read is rejected before it is ever used as a secret.
+// TestServeTokenFile_WorldReadableRefused pins the mode check: a file that
+// group or other users can read (mask 0o077) is rejected before it is ever
+// used as a secret.
 func TestServeTokenFile_WorldReadableRefused(t *testing.T) {
 	wsDir, _ := stdioWorkspace(t, "world-readable")
-	file := writeServeTokenFile(t, serveTokenFileTestToken, 0o644)
 	bin := getWackypubBin(t)
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := lis.Addr().String()
-	_ = lis.Close()
 
-	cmd := exec.Command(bin, "tcp-serve", "--listen", addr, "--token-file", file)
-	cmd.Dir = wsDir
-	cmd.Env = unsetEnv(os.Environ(), serveTokenEnv)
-	out, err := cmd.CombinedOutput()
-	if err == nil {
-		t.Fatal("tcp-serve accepted a world-readable token file, want startup error")
-	}
-	if !strings.Contains(string(out), "readable by other users") {
-		t.Fatalf("unexpected error: %s", out)
+	for _, tc := range []struct {
+		name string
+		mode os.FileMode
+	}{
+		{"world-readable", 0o644},
+		{"group-readable", 0o640},
+		{"group-writable", 0o620},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// os.WriteFile applies the process umask (022), which would silently
+			// downgrade 0620 to 0600 and let a "group-writable" case pass the
+			// check by accident; force the exact mode so the test pins the mask.
+			file := writeServeTokenFile(t, serveTokenFileTestToken, tc.mode)
+			if err := os.Chmod(file, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			lis, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr := lis.Addr().String()
+			_ = lis.Close()
+
+			cmd := exec.Command(bin, "tcp-serve", "--listen", addr, "--token-file", file)
+			cmd.Dir = wsDir
+			cmd.Env = unsetEnv(os.Environ(), serveTokenEnv)
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatal("tcp-serve accepted a permissive token file, want startup error")
+			}
+			if !strings.Contains(string(out), "readable or writable by group/other") {
+				t.Fatalf("unexpected error: %s", out)
+			}
+		})
 	}
 }
 

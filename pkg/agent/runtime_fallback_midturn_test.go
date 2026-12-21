@@ -146,6 +146,75 @@ func TestRuntimeFallback_TextThenQuota429_AnnotatesReset(t *testing.T) {
 
 // --- Semantics 3: skip primary while inside failed-until-reset window ---
 
+// TestRuntimeFallback_RateLimitSeedsDefaultWindow pins the rate-limit seeding
+// without a reset-at body: a plain 429 (no quota-reset text) must still seed the
+// failed-until window with the default fail-over length, so the NEXT turn skips
+// the throttled primary instead of burning another 429 before falling back.
+func TestRuntimeFallback_RateLimitSeedsDefaultWindow(t *testing.T) {
+	var mu sync.Mutex
+	primaryCalls := 0
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		primaryCalls++
+		mu.Unlock()
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		// No reset-at body: the old code seeded nothing and turn 2 re-hit primary.
+		io.WriteString(w, `{"error":{"message":"Rate limit exceeded","type":"rate_limit_error"}}`)
+	}))
+	defer primary.Close()
+	fallback := okBackendServer(t, "fallback answered")
+	defer fallback.Close()
+
+	sdk, _ := setupFallbackAgent(t, mustFallbackRuntime(t, primary.URL, fallback.URL))
+	ctx := context.Background()
+
+	// Turn 1: primary 429s (no hint) -> same-turn fallback; failed-until is seeded
+	// with the default window.
+	var chunks1 []string
+	for chunk, err := range sdk.addAndGenerateTurnStreamImpl(ctx, "fbagent", "q1", func(string) {}) {
+		if err != nil {
+			t.Fatalf("turn 1 error: %v", err)
+		}
+		chunks1 = append(chunks1, chunk)
+	}
+	if !strings.Contains(strings.Join(chunks1, ""), "fallback answered") {
+		t.Fatalf("turn 1 should come from fallback, got %q", strings.Join(chunks1, ""))
+	}
+
+	// Turn 2 (same process, inside the seeded default window): primary skipped.
+	mu.Lock()
+	before := primaryCalls
+	mu.Unlock()
+	var chunks2 []string
+	var warnings2 []string
+	for chunk, err := range sdk.addAndGenerateTurnStreamImpl(ctx, "fbagent", "q2", func(w string) { warnings2 = append(warnings2, w) }) {
+		if err != nil {
+			t.Fatalf("turn 2 error: %v", err)
+		}
+		chunks2 = append(chunks2, chunk)
+	}
+	if !strings.Contains(strings.Join(chunks2, ""), "fallback answered") {
+		t.Fatalf("turn 2 should come from fallback (primary skipped), got %q", strings.Join(chunks2, ""))
+	}
+	mu.Lock()
+	after := primaryCalls
+	mu.Unlock()
+	if after != before {
+		t.Fatalf("primary was called on turn 2 despite seeded rate-limit window (before=%d after=%d)", before, after)
+	}
+	found := false
+	for _, w := range warnings2 {
+		if strings.Contains(w, "skipping backend") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected skip warning on turn 2, got %v", warnings2)
+	}
+}
+
 // TestRuntimeFallback_SkipPrimaryUntilReset pins semantics 3: after a 429 with a reset hint,
 // the NEXT turn skips the failed primary and starts at the first fallback instead of burning
 // a turn on the still-down quota.

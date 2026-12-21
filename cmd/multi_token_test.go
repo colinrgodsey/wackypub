@@ -61,7 +61,6 @@ func TestTokenNameLogging(t *testing.T) {
 	ctx := metadata.NewIncomingContext(context.Background(),
 		metadata.Pairs("authorization", "Bearer wrong"))
 	err := checkToken(ctx, []ServeToken{{Name: "ops", Value: "tok"}})
-	w.Close()
 	os.Stderr = old
 	b, _ := os.ReadFile(f.Name())
 	if err == nil {
@@ -74,13 +73,23 @@ func TestTokenNameLogging(t *testing.T) {
 		t.Fatalf("reject log leaked the value: %q", b)
 	}
 
-	os.Stderr = w
-	os.Stderr = w
+	// The accepted name is logged unconditionally; the value never is.
+	f2, _ := os.CreateTemp(t.TempDir(), "log")
+	w2 := f2
+	os.Stderr = w2
 	ctx2 := metadata.NewIncomingContext(context.Background(),
 		metadata.Pairs("authorization", "Bearer tok"))
-	_ = checkToken(ctx2, []ServeToken{{Name: "ops", Value: "tok"}})
-	w.Close()
+	if err := checkToken(ctx2, []ServeToken{{Name: "ops", Value: "tok"}}); err != nil {
+		t.Fatalf("valid token rejected: %v", err)
+	}
 	os.Stderr = old
+	b2, _ := os.ReadFile(f2.Name())
+	if !strings.Contains(string(b2), "bearer accepted name=ops") {
+		t.Fatalf("accept log missing the token name: %q", b2)
+	}
+	if strings.Contains(string(b2), "Bearer tok") || strings.Contains(string(b2), ":tok") {
+		t.Fatalf("accept log leaked the token value: %q", b2)
+	}
 }
 
 // Padded base64 survives the name:token split; empty and duplicate values are refused.
