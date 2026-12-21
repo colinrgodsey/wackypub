@@ -308,11 +308,9 @@ apply to --listen only.`,
 		signal.Notify(sighup, syscall.SIGHUP)
 		go func() {
 			for range sighup {
-				switch t, err := resolveServeTokens(serveTokenFile); {
-				case err != nil:
+				if err := reloadTokens(holder, serveTokenFile); err != nil {
 					fmt.Fprintf(os.Stderr, "tcp-serve: token reload failed: %v\n", err)
-				default:
-					holder.set(t)
+				} else {
 					fmt.Fprintf(os.Stderr, "tcp-serve: tokens reloaded\n")
 				}
 			}
@@ -656,4 +654,15 @@ func (h *tokensHolder) set(t []ServeToken) {
 	h.mu.Lock()
 	h.tk = t
 	h.mu.Unlock()
+}
+
+// reloadTokens re-reads the token source and swaps the set under every face; it is the
+// single place SIGHUP and any in-process reload go through.
+func reloadTokens(holder *tokensHolder, path string) error {
+	t, err := resolveServeTokens(path)
+	if err != nil {
+		return err
+	}
+	holder.set(t)
+	return nil
 }

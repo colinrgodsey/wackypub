@@ -124,6 +124,24 @@ Covered by cmd/token_file_test.go:
   a caller without the token is Unauthenticated.
 - TestServeTokenFile_WorldReadableRefused: a 0644 token file is refused with a
   clear message naming the mode.
+
+
+The token file or environment may carry SEVERAL tokens, one per line, each
+`name:value` with the name used only for logging; a bare line is its own value
+with a generated name. An empty value or a duplicate name/value is refused at
+parse time. Every face (gRPC, HTTPS /v1/rpc, WebSocket /v1/bridge) checks the
+whole set with a constant-time compare per token, and SIGHUP reloads the set via
+`reloadTokens` so a removed token stops being accepted and an added one starts
+without a restart. The accepted token NAME is logged (never the value) under
+`WACKYPUB_LOG_TOKENS`; a rejection logs one name-less line.
+
+Covered by cmd/token_file_test.go and cmd/multi_token_test.go:
+- TestServeTokenFile_GRPCAndFaces now runs two named tokens through all three
+  faces, then reloads to drop one and add another and asserts the removed token
+  is refused and the new one accepted.
+- TestTokenParsingEdgeCases: padded base64 survives the name:value split, empty
+  and duplicate values are refused, and a trailing-space Bearer does not match.
+- TestTokenNameLogging: the reject line carries no token value.
 - TestResolveServeToken_UnsetsEnv: after resolving from either source the
   parent environment no longer contains WACKYPUB_SERVE_TOKEN, and a child
   spawned afterwards does not see it (checked with `env` from the child).

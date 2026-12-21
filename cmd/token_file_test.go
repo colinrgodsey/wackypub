@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -34,6 +35,11 @@ func writeServeTokenFile(t *testing.T, token string, mode os.FileMode) string {
 // WACKYPUB_SERVE_TOKEN in the child environment, then waits for readiness on
 // the gRPC port using the file token. Returns the address.
 func spawnServeWithTokenFile(t *testing.T, wsDir, tokenFile string, extraArgs ...string) string {
+	addr, _ := spawnServeWithTokenFileCmd(t, wsDir, tokenFile, extraArgs...)
+	return addr
+}
+
+func spawnServeWithTokenFileCmd(t *testing.T, wsDir, tokenFile string, extraArgs ...string) (string, *exec.Cmd) {
 	t.Helper()
 	bin := getWackypubBin(t)
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -63,13 +69,13 @@ func spawnServeWithTokenFile(t *testing.T, wsDir, tokenFile string, extraArgs ..
 			cancel()
 			_ = gc.Close()
 			if err == nil {
-				return addr
+				return addr, cmd
 			}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("tcp-serve with --token-file did not become ready on %s", addr)
-	return ""
+	return addr, cmd
 }
 
 func unsetEnv(env []string, name string) []string {
@@ -101,7 +107,7 @@ func TestServeTokenFile_GRPCAndFaces(t *testing.T) {
 	wsDir, _ := stdioWorkspace(t, "token-file-ok")
 	file := writeServeTokenFile(t, serveTokenFileTestToken, 0o600)
 	wsAddr := freeAddr(t)
-	addr := spawnServeWithTokenFile(t, wsDir, file, "--ws-listen", wsAddr)
+	addr, scmd := spawnServeWithTokenFileCmd(t, wsDir, file, "--ws-listen", wsAddr)
 
 	// gRPC port already exercised by readiness; assert the token is required.
 	gc, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -127,6 +133,41 @@ func TestServeTokenFile_GRPCAndFaces(t *testing.T) {
 	got, err := streamReply(t, cli, "stdioagent", "hi")
 	if err != nil || !strings.Contains(got, "token-file-ok") {
 		t.Fatalf("WS face reply %q, error %v", got, err)
+	}
+
+	// Two named tokens, each authorised independently on every face.
+	if err := os.WriteFile(file, []byte("a:one\nb:two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = scmd.Process.Signal(syscall.SIGHUP)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := rpcFaceCall(t, wsAddr, "two"); err == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := rpcFaceCall(t, wsAddr, "two"); err != nil {
+		t.Fatalf("second token on HTTPS face: %v", err)
+	}
+	// Reload again: drop two, add three; the removed token is refused everywhere.
+	if err := os.WriteFile(file, []byte("a:one\nc:three\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = scmd.Process.Signal(syscall.SIGHUP)
+	for time.Now().Before(deadline) {
+		if err := rpcFaceCall(t, wsAddr, "three"); err == nil {
+			if err := rpcFaceCall(t, wsAddr, "two"); err != nil {
+				break
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := rpcFaceCall(t, wsAddr, "three"); err != nil {
+		t.Fatalf("reloaded token refused: %v", err)
+	}
+	if err := rpcFaceCall(t, wsAddr, "two"); err == nil {
+		t.Fatal("removed token still accepted")
 	}
 }
 
