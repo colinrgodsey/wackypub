@@ -451,7 +451,7 @@ func TestWSUpgradeStatus(t *testing.T) {
 // wsPair returns both ends of one WebSocket connection, reached through via if it is set.
 func wsPair(t *testing.T, via func(addr string) string) (client, server net.Conn) {
 	t.Helper()
-	l, err := listenWS("127.0.0.1:0", []ServeToken{{Name:"ws-test-token",Value:wsTestToken}}, nil)
+	l, err := listenWS("127.0.0.1:0", []ServeToken{{Name: "ws-test-token", Value: wsTestToken}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -582,7 +582,7 @@ func TestWSDeadPeerIsDropped(t *testing.T) {
 }
 
 func TestWSConnectionLimit(t *testing.T) {
-	l, err := listenWS("127.0.0.1:0", []ServeToken{{Name:"ws-test-token",Value:wsTestToken}}, nil)
+	l, err := listenWS("127.0.0.1:0", []ServeToken{{Name: "ws-test-token", Value: wsTestToken}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
