@@ -176,8 +176,8 @@ type wsListener struct {
 }
 
 // listenWS starts the HTTP side of the WebSocket listener. token must not be empty.
-func listenWS(addr, token string, rpc func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops string, token string)) (*wsListener, error) {
-	if token == "" {
+func listenWS(addr string, tokens []ServeToken, rpc func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops string, token string)) (*wsListener, error) {
+	if len(tokens) == 0 {
 		return nil, fmt.Errorf("--ws-listen requires %s, also on loopback: it is meant to be published by a reverse proxy", serveTokenEnv)
 	}
 	tcp, err := net.Listen("tcp", addr)
@@ -191,8 +191,8 @@ func listenWS(addr, token string, rpc func(w http.ResponseWriter, r *http.Reques
 		slots: make(chan struct{}, wsMaxConns),
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc(wsBridgePath, func(w http.ResponseWriter, r *http.Request) { l.upgrade(w, r, token) })
-	mux.HandleFunc(wsRPCPath, func(w http.ResponseWriter, r *http.Request) { l.rpcHandler(w, r, token) })
+	mux.HandleFunc(wsBridgePath, func(w http.ResponseWriter, r *http.Request) { l.upgrade(w, r, tokens) })
+	mux.HandleFunc(wsRPCPath, func(w http.ResponseWriter, r *http.Request) { l.rpcHandler(w, r, tokens) })
 	l.rpc = rpc
 	l.http = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	go func() {
@@ -204,9 +204,9 @@ func listenWS(addr, token string, rpc func(w http.ResponseWriter, r *http.Reques
 	return l, nil
 }
 
-func (l *wsListener) upgrade(w http.ResponseWriter, r *http.Request, token string) {
+func (l *wsListener) upgrade(w http.ResponseWriter, r *http.Request, tokens []ServeToken) {
 	switch {
-	case !bearerMatches(r.Header.Get("Authorization"), token):
+	case !bearerMatchesAny(r.Header.Get("Authorization"), tokens):
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	case r.Method != http.MethodGet:
@@ -275,9 +275,9 @@ func bearerMatches(header, token string) bool {
 
 // bearerMatchesAny reports whether the header matches any of the tokens, comparing each
 // in constant time.
-func bearerMatchesAny(header string, tokens []string) bool {
+func bearerMatchesAny(header string, tokens []ServeToken) bool {
 	for _, t := range tokens {
-		if bearerMatches(header, t) {
+		if bearerMatches(header, t.Value) {
 			return true
 		}
 	}
@@ -335,8 +335,8 @@ const (
 
 // rpcHandler serves POST /v1/rpc/<service>/<method> with the raw request body and
 // a streamed reply. token is checked before anything else runs.
-func (l *wsListener) rpcHandler(w http.ResponseWriter, r *http.Request, token string) {
-	if !bearerMatches(r.Header.Get("Authorization"), token) {
+func (l *wsListener) rpcHandler(w http.ResponseWriter, r *http.Request, tokens []ServeToken) {
+	if !bearerMatchesAny(r.Header.Get("Authorization"), tokens) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -376,7 +376,7 @@ func (l *wsListener) rpcHandler(w http.ResponseWriter, r *http.Request, token st
 		http.Error(w, "no rpc server", http.StatusServiceUnavailable)
 		return
 	}
-	l.rpc(w, r, meth, body, r.Header.Get("wackypub-bridge-hops"), token)
+	l.rpc(w, r, meth, body, r.Header.Get("wackypub-bridge-hops"), firstToken(tokens))
 }
 
 // wsRPCMethodKnown reports whether meth is a method of the registered service.
