@@ -1,11 +1,14 @@
+package cmd
+
 import (
 	"context"
+	"google.golang.org/grpc/metadata"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"google.golang.org/grpc/metadata"
 )
+
 func TestBearerMatchesAnySetContents(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "tok")
