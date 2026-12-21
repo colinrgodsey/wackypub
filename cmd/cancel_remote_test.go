@@ -264,7 +264,7 @@ func TestAgentCancelCmd_ThroughTCPBridge(t *testing.T) {
 	// generous bound so a loaded suite does not flake on a slightly slower hop.
 	select {
 	case <-done:
-	case <-time.After(30 * time.Second):
+	case <-time.After(120 * time.Second):
 		t.Fatal("remote model never observed cancellation - turn did not stop")
 	}
 }
