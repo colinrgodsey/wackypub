@@ -43,6 +43,12 @@ import (
 // open to local processes - state the policy, don't surprise.
 const serveTokenEnv = "WACKYPUB_SERVE_TOKEN"
 
+// ServeToken is one accepted bearer token with the name it is logged under.
+type ServeToken struct {
+	Name  string
+	Value string
+}
+
 // resolveServeToken resolves the bearer token for tcp-serve and removes it
 // from the process environment. --token-file wins over the environment,
 // exactly like tcp-bridge's tokenFor; a token file that other users can read
@@ -50,6 +56,40 @@ const serveTokenEnv = "WACKYPUB_SERVE_TOKEN"
 // acceptable mode). Whichever source supplied the token, it is unset right
 // after reading so agent tool children and bridge processes (built from
 // os.Environ in childEnv/bridgeEnv) never inherit it.
+// resolveServeTokens resolves the bearer tokens for tcp-serve. A token file or the
+// environment may carry several tokens, one per line; each is authorised independently.
+// A single token behaves exactly as before.
+func resolveServeTokens(tokenFile string) ([]ServeToken, error) {
+	tokens, err := resolveServeToken(tokenFile)
+	if err != nil {
+		return nil, err
+	}
+	var out []ServeToken
+	for i, line := range strings.Split(tokens, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		name, value := fmt.Sprintf("t%d", i+1), line
+		if j := strings.Index(line, ":"); j > 0 {
+			name, value = line[:j], line[j+1:]
+		}
+		if value == "" {
+			return nil, fmt.Errorf("token line %d has an empty value", i+1)
+		}
+		for _, e := range out {
+			if e.Value == value || e.Name == name {
+				return nil, fmt.Errorf("duplicate token name or value at line %d", i+1)
+			}
+		}
+		out = append(out, ServeToken{Name: name, Value: value})
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
 func resolveServeToken(tokenFile string) (string, error) {
 	var token string
 	if tokenFile != "" {
@@ -89,9 +129,9 @@ func isLoopback(addr string) bool {
 
 // tokenInterceptor enforces the bearer token for every RPC when one is set.
 // When no token is configured (loopback default), no check is applied.
-func tokenInterceptor(token string) grpc.UnaryServerInterceptor {
+func tokenInterceptor(h *tokensHolder) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if err := checkToken(ctx, token); err != nil {
+		if err := checkToken(ctx, h.tokens()); err != nil {
 			return nil, err
 		}
 		return handler(ctx, req)
@@ -99,17 +139,17 @@ func tokenInterceptor(token string) grpc.UnaryServerInterceptor {
 }
 
 // tokenStreamInterceptor enforces the bearer token for streaming RPCs.
-func tokenStreamInterceptor(token string) grpc.StreamServerInterceptor {
+func tokenStreamInterceptor(h *tokensHolder) grpc.StreamServerInterceptor {
 	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		if err := checkToken(ss.Context(), token); err != nil {
+		if err := checkToken(ss.Context(), h.tokens()); err != nil {
 			return err
 		}
 		return handler(srv, ss)
 	}
 }
 
-func checkToken(ctx context.Context, token string) error {
-	if token == "" {
+func checkToken(ctx context.Context, tokens []ServeToken) error {
+	if len(tokens) == 0 {
 		return nil
 	}
 	md, ok := metadata.FromIncomingContext(ctx)
@@ -118,10 +158,14 @@ func checkToken(ctx context.Context, token string) error {
 	}
 	vals := md.Get("authorization")
 	for _, v := range vals {
-		if bearerMatches(v, token) {
+		if t, ok := bearerMatchesAny(v, tokens); ok {
+			if os.Getenv("WACKYPUB_LOG_TOKENS") != "" {
+				fmt.Fprintf(os.Stderr, "tcp-serve: bearer accepted name=%s\n", t.Name)
+			}
 			return nil
 		}
 	}
+	fmt.Fprintf(os.Stderr, "tcp-serve: bearer rejected\n")
 	return status.Error(codes.Unauthenticated, "invalid bearer token")
 }
 
@@ -178,11 +222,12 @@ apply to --listen only.`,
 			return fmt.Errorf("resolve workspace: %w", err)
 		}
 
-		token, err := resolveServeToken(serveTokenFile)
+		tokens, err := resolveServeTokens(serveTokenFile)
+		holder := &tokensHolder{tk: tokens}
 		if err != nil {
 			return err
 		}
-		if !isLoopback(listenAddr) && token == "" {
+		if !isLoopback(listenAddr) && len(tokens) == 0 {
 			return fmt.Errorf("refusing to bind non-loopback %s without %s or --token-file: remote serving requires a bearer token", listenAddr, serveTokenEnv)
 		}
 
@@ -206,8 +251,8 @@ apply to --listen only.`,
 		router.Boundary = true
 		serverOpts = append(serverOpts,
 			router.UnknownServiceHandler(),
-			grpc.ChainUnaryInterceptor(tokenInterceptor(token)),
-			grpc.ChainStreamInterceptor(tokenStreamInterceptor(token)),
+			grpc.ChainUnaryInterceptor(tokenInterceptor(holder)),
+			grpc.ChainStreamInterceptor(tokenStreamInterceptor(holder)),
 		)
 		// Same service and checks on both listeners; only the TCP one does TLS itself.
 		var wsServer *grpc.Server
@@ -231,7 +276,7 @@ apply to --listen only.`,
 				}
 				ctx := metadata.NewIncomingContext(r.Context(), md)
 				st := &rpcStream{ctx: ctx, w: w, mu: mu, body: body}
-				if !bearerMatches(r.Header.Get("Authorization"), token) {
+				if _, ok := bearerMatchesAny(r.Header.Get("Authorization"), holder.tokens()); !ok {
 					writeRPCFrame(w, st.mu, rpcFrameStatus, statusBytes(codes.Unauthenticated, "unauthorized"))
 					return
 				}
@@ -241,7 +286,7 @@ apply to --listen only.`,
 				stop()
 				st.finish(err)
 			}
-			if wsLis, err = listenWS(wsListenAddr, token, rpcFn); err != nil {
+			if wsLis, err = listenWS(wsListenAddr, holder, rpcFn); err != nil {
 				return err
 			}
 			defer wsLis.Close()
@@ -256,6 +301,20 @@ apply to --listen only.`,
 		if err != nil {
 			return fmt.Errorf("listen %s: %w", listenAddr, err)
 		}
+
+		// SIGHUP re-reads the token source and swaps the set under every face; a reload error
+		// is reported, not swallowed.
+		sighup := make(chan os.Signal, 1)
+		signal.Notify(sighup, syscall.SIGHUP)
+		go func() {
+			for range sighup {
+				if err := reloadTokens(holder, serveTokenFile); err != nil {
+					fmt.Fprintf(os.Stderr, "tcp-serve: token reload failed: %v\n", err)
+				} else {
+					fmt.Fprintf(os.Stderr, "tcp-serve: tokens reloaded\n")
+				}
+			}
+		}()
 
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
@@ -571,3 +630,39 @@ func startRPCHeartbeat(w http.ResponseWriter, mu *sync.Mutex) func() {
 
 // wsHeartbeatEvery is the heartbeat interval on the RPC face.
 var wsHeartbeatEvery = 15 * time.Second
+
+func firstToken(tokens []ServeToken) string {
+	if len(tokens) == 0 {
+		return ""
+	}
+	return tokens[0].Value
+}
+
+// tokensHolder lets SIGHUP swap the accepted token set under the running interceptors.
+type tokensHolder struct {
+	mu sync.RWMutex
+	tk []ServeToken
+}
+
+func (h *tokensHolder) tokens() []ServeToken {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.tk
+}
+
+func (h *tokensHolder) set(t []ServeToken) {
+	h.mu.Lock()
+	h.tk = t
+	h.mu.Unlock()
+}
+
+// reloadTokens re-reads the token source and swaps the set under every face; it is the
+// single place SIGHUP and any in-process reload go through.
+func reloadTokens(holder *tokensHolder, path string) error {
+	t, err := resolveServeTokens(path)
+	if err != nil {
+		return err
+	}
+	holder.set(t)
+	return nil
+}

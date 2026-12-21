@@ -221,7 +221,7 @@ func quietTurn(t *testing.T, hb time.Duration) error {
 	t.Helper()
 	setHeartbeat(t, hb)
 	addr := freeAddr(t)
-	l, err := listenWS(addr, "tok", quietRPC)
+	l, err := listenWS(addr, &tokensHolder{tk: []ServeToken{{Name: "tok", Value: "tok"}}}, quietRPC)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +410,7 @@ func TestHTTPSRPCRealPromptThroughProxies(t *testing.T) {
 
 func TestHTTPSRPCBadTokenUnauthenticated(t *testing.T) {
 	addr := freeAddr(t)
-	l, err := listenWS(addr, "tok", nil)
+	l, err := listenWS(addr, &tokensHolder{tk: []ServeToken{{Name: "tok", Value: "tok"}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +427,7 @@ func TestHTTPSRPCBadTokenUnauthenticated(t *testing.T) {
 
 func TestHTTPSRPCStreamingOrder(t *testing.T) {
 	addr := freeAddr(t)
-	l, err := listenWS(addr, "tok", nil)
+	l, err := listenWS(addr, &tokensHolder{tk: []ServeToken{{Name: "tok", Value: "tok"}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +480,7 @@ func TestHTTPSRPCStreamingOrder(t *testing.T) {
 
 func TestHTTPSRPCutMidReply(t *testing.T) {
 	addr := freeAddr(t)
-	l, err := listenWS(addr, "tok", nil)
+	l, err := listenWS(addr, &tokensHolder{tk: []ServeToken{{Name: "tok", Value: "tok"}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,7 +509,7 @@ func TestHTTPSRPCutMidReply(t *testing.T) {
 
 func TestHTTPSRPCClientCancel(t *testing.T) {
 	addr := freeAddr(t)
-	l, err := listenWS(addr, "tok", nil)
+	l, err := listenWS(addr, &tokensHolder{tk: []ServeToken{{Name: "tok", Value: "tok"}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -538,7 +538,7 @@ func TestHTTPSRPCIdleLimit(t *testing.T) {
 	rpcIdleLimit = 300 * time.Millisecond
 	t.Cleanup(func() { rpcIdleLimit = old })
 	addr := freeAddr(t)
-	l, err := listenWS(addr, "tok", nil)
+	l, err := listenWS(addr, &tokensHolder{tk: []ServeToken{{Name: "tok", Value: "tok"}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -559,7 +559,7 @@ func TestHTTPSRPCIdleLimit(t *testing.T) {
 
 func TestHTTPSRPCCancelAfterHeartbeat(t *testing.T) {
 	addr := freeAddr(t)
-	l, err := listenWS(addr, "tok", nil)
+	l, err := listenWS(addr, &tokensHolder{tk: []ServeToken{{Name: "tok", Value: "tok"}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -766,7 +766,7 @@ func TestHTTPSRPCRedirectRefused(t *testing.T) {
 
 func TestHTTPSRPCWrongTokenRunsNoRPC(t *testing.T) {
 	addr := freeAddr(t)
-	l, err := listenWS(addr, "tok", nil)
+	l, err := listenWS(addr, &tokensHolder{tk: []ServeToken{{Name: "tok", Value: "tok"}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
