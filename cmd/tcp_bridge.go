@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 
+	adkAgent "github.com/colinrgodsey/wackypub/pkg/agent"
 	"github.com/colinrgodsey/wackypub/pkg/stdio"
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
@@ -28,9 +29,6 @@ import (
 
 // bridgeHopsMD carries the bridge hop count across the network so a remote loop is capped.
 const bridgeHopsMD = "wackypub-bridge-hops"
-
-// maxBridgeMsgBytes matches the server's raised limit (PR 153).
-const maxBridgeMsgBytes = 50 << 20
 
 var tcpBridgeCmd = &cobra.Command{
 	Use:   "tcp-bridge --remote host:port|wss://host/v1/bridge|https://host/v1/rpc [--token-file F]",
@@ -216,7 +214,7 @@ func dialBridge(remote, token, caFile, pin, certFile, keyFile string, useTLS boo
 func bridgeDialOptions(token string) []grpc.DialOption {
 	opts := []grpc.DialOption{
 		grpc.WithCodec(bytesCodec{}),
-		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxBridgeMsgBytes), grpc.MaxCallSendMsgSize(maxBridgeMsgBytes)),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(adkAgent.MaxGrpcMessageBytes), grpc.MaxCallSendMsgSize(adkAgent.MaxGrpcMessageBytes)),
 	}
 	if token != "" {
 		opts = append(opts, grpc.WithPerRPCCredentials(perRPCToken{token}))
@@ -396,8 +394,8 @@ func serveStdioBridge(conn grpc.ClientConnInterface) error {
 	srv := grpc.NewServer(
 		grpc.ForceServerCodec(bytesCodec{}),
 		grpc.UnknownServiceHandler(handler),
-		grpc.MaxRecvMsgSize(maxBridgeMsgBytes),
-		grpc.MaxSendMsgSize(maxBridgeMsgBytes),
+		grpc.MaxRecvMsgSize(adkAgent.MaxGrpcMessageBytes),
+		grpc.MaxSendMsgSize(adkAgent.MaxGrpcMessageBytes),
 	)
 	return stdio.ServeContext(context.Background(), srv, stdio.NewConn(os.Stdin, os.Stdout))
 }

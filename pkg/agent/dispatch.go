@@ -108,6 +108,10 @@ func (l *localAgentClient) GetScratchpad(ctx context.Context, in *agentv1.GetScr
 	return l.sdk.GetScratchpad(ctx, in)
 }
 
+func (l *localAgentClient) GetScratchpadData(ctx context.Context, in *agentv1.GetScratchpadDataRequest, _ ...grpc.CallOption) (*agentv1.GetScratchpadDataResponse, error) {
+	return l.sdk.GetScratchpadData(ctx, in)
+}
+
 func (l *localAgentClient) ListScratchpads(ctx context.Context, in *agentv1.ListScratchpadsRequest, _ ...grpc.CallOption) (*agentv1.ListScratchpadsResponse, error) {
 	return l.sdk.ListScratchpads(ctx, in)
 }

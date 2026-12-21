@@ -34,6 +34,7 @@ const (
 	AgentService_CompactSession_FullMethodName           = "/wackypub.agent.v1.AgentService/CompactSession"
 	AgentService_CreateScratchpad_FullMethodName         = "/wackypub.agent.v1.AgentService/CreateScratchpad"
 	AgentService_GetScratchpad_FullMethodName            = "/wackypub.agent.v1.AgentService/GetScratchpad"
+	AgentService_GetScratchpadData_FullMethodName        = "/wackypub.agent.v1.AgentService/GetScratchpadData"
 	AgentService_ListScratchpads_FullMethodName          = "/wackypub.agent.v1.AgentService/ListScratchpads"
 	AgentService_SearchScratchpad_FullMethodName         = "/wackypub.agent.v1.AgentService/SearchScratchpad"
 	AgentService_DiffScratchpadEntries_FullMethodName    = "/wackypub.agent.v1.AgentService/DiffScratchpadEntries"
@@ -162,6 +163,12 @@ type AgentServiceClient interface {
 	// GetScratchpad retrieves the text content of a specific scratchpad entry from the agent's scratchpad store.
 	// Supports optional pagination via skip_lines and num_lines. Does not require the session lock.
 	GetScratchpad(ctx context.Context, in *GetScratchpadRequest, opts ...grpc.CallOption) (*GetScratchpadResponse, error)
+	// GetScratchpadData retrieves the raw bytes of a scratchpad entry - binary or text -
+	// with its detected mime type and size. This retires the old write-only stance on
+	// binary entries (D125): web clients need to render images and files that agents
+	// or wackydiscord stored. Entries larger than the server's read cap (default 25 MiB)
+	// are refused with ResourceExhausted. Does not require the session lock.
+	GetScratchpadData(ctx context.Context, in *GetScratchpadDataRequest, opts ...grpc.CallOption) (*GetScratchpadDataResponse, error)
 	// ListScratchpads lists metadata for all scratchpad entries present in the agent's scratchpad store.
 	// Returns entries ordered chronologically along with current capacity metrics. Does not require the session lock.
 	ListScratchpads(ctx context.Context, in *ListScratchpadsRequest, opts ...grpc.CallOption) (*ListScratchpadsResponse, error)
@@ -372,6 +379,16 @@ func (c *agentServiceClient) GetScratchpad(ctx context.Context, in *GetScratchpa
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetScratchpadResponse)
 	err := c.cc.Invoke(ctx, AgentService_GetScratchpad_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentServiceClient) GetScratchpadData(ctx context.Context, in *GetScratchpadDataRequest, opts ...grpc.CallOption) (*GetScratchpadDataResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetScratchpadDataResponse)
+	err := c.cc.Invoke(ctx, AgentService_GetScratchpadData_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -639,6 +656,12 @@ type AgentServiceServer interface {
 	// GetScratchpad retrieves the text content of a specific scratchpad entry from the agent's scratchpad store.
 	// Supports optional pagination via skip_lines and num_lines. Does not require the session lock.
 	GetScratchpad(context.Context, *GetScratchpadRequest) (*GetScratchpadResponse, error)
+	// GetScratchpadData retrieves the raw bytes of a scratchpad entry - binary or text -
+	// with its detected mime type and size. This retires the old write-only stance on
+	// binary entries (D125): web clients need to render images and files that agents
+	// or wackydiscord stored. Entries larger than the server's read cap (default 25 MiB)
+	// are refused with ResourceExhausted. Does not require the session lock.
+	GetScratchpadData(context.Context, *GetScratchpadDataRequest) (*GetScratchpadDataResponse, error)
 	// ListScratchpads lists metadata for all scratchpad entries present in the agent's scratchpad store.
 	// Returns entries ordered chronologically along with current capacity metrics. Does not require the session lock.
 	ListScratchpads(context.Context, *ListScratchpadsRequest) (*ListScratchpadsResponse, error)
@@ -748,6 +771,9 @@ func (UnimplementedAgentServiceServer) CreateScratchpad(context.Context, *Create
 }
 func (UnimplementedAgentServiceServer) GetScratchpad(context.Context, *GetScratchpadRequest) (*GetScratchpadResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetScratchpad not implemented")
+}
+func (UnimplementedAgentServiceServer) GetScratchpadData(context.Context, *GetScratchpadDataRequest) (*GetScratchpadDataResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetScratchpadData not implemented")
 }
 func (UnimplementedAgentServiceServer) ListScratchpads(context.Context, *ListScratchpadsRequest) (*ListScratchpadsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListScratchpads not implemented")
@@ -1075,6 +1101,24 @@ func _AgentService_GetScratchpad_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AgentService_GetScratchpadData_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetScratchpadDataRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServiceServer).GetScratchpadData(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AgentService_GetScratchpadData_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServiceServer).GetScratchpadData(ctx, req.(*GetScratchpadDataRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AgentService_ListScratchpads_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListScratchpadsRequest)
 	if err := dec(in); err != nil {
@@ -1336,6 +1380,10 @@ var AgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetScratchpad",
 			Handler:    _AgentService_GetScratchpad_Handler,
+		},
+		{
+			MethodName: "GetScratchpadData",
+			Handler:    _AgentService_GetScratchpadData_Handler,
 		},
 		{
 			MethodName: "ListScratchpads",

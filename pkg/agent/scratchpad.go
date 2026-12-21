@@ -491,6 +491,58 @@ func GetScratchpad(agentDir string, id string, skipLines *int, numLines *int) (s
 	return out, nil
 }
 
+// MaxScratchpadDataReadBytes caps a single GetScratchpadData response (D125).
+// Entries above the cap are refused rather than streamed: the protocol stays
+// unary, and the cap keeps one response under the gRPC message ceiling.
+// Operators may raise it for deployments that store larger files.
+var MaxScratchpadDataReadBytes = 25 * 1024 * 1024
+
+// ScratchpadEntryTooLargeError reports that an entry exceeds the GetScratchpadData
+// size cap (D125).
+type ScratchpadEntryTooLargeError struct {
+	ID   string
+	Size int64
+	Cap  int64
+}
+
+func (e *ScratchpadEntryTooLargeError) Error() string {
+	return fmt.Sprintf("scratchpad entry %q is %d bytes, over the GetScratchpadData cap of %d bytes", e.ID, e.Size, e.Cap)
+}
+
+// GetScratchpadData returns the full raw bytes of a scratchpad entry, binary or text,
+// with the same mime derivation as ListScratchpads. Entries above
+// MaxScratchpadDataReadBytes are refused with ScratchpadEntryTooLargeError; a missing
+// or invalid entry ID is reported with ScratchpadEntryNotFoundError so the caller can
+// map it to NotFound (D125).
+func GetScratchpadData(agentDir, agentID, id string) ([]byte, string, error) {
+	path, _, isBinary, err := findScratchpadFile(agentDir, id)
+	if err != nil {
+		if verr := validateScratchpadID(id); verr != nil {
+			return nil, "", &ScratchpadEntryNotFoundError{AgentID: agentID, ID: id, Reason: verr.Error()}
+		}
+		return nil, "", &ScratchpadEntryNotFoundError{AgentID: agentID, ID: id}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to stat scratchpad entry: %w", err)
+	}
+	if info.Size() > int64(MaxScratchpadDataReadBytes) {
+		return nil, "", &ScratchpadEntryTooLargeError{ID: id, Size: info.Size(), Cap: int64(MaxScratchpadDataReadBytes)}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to read scratchpad entry: %w", err)
+	}
+	mimeType := "text/plain"
+	if isBinary {
+		mimeType = "application/octet-stream"
+		if header, herr := ReadMediaHeader(path); herr == nil {
+			_, mimeType = DetectMediaType(header)
+		}
+	}
+	return data, mimeType, nil
+}
+
 // ListScratchpads returns metadata items for all live entries in <agentDir>/scratchpad/ ordered by mtime ascending.
 func ListScratchpads(agentDir string) ([]ScratchpadItem, int, int, error) {
 	spDir := filepath.Join(agentDir, ScratchpadDirName)

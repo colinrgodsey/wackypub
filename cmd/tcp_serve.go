@@ -239,11 +239,10 @@ apply to --listen only.`,
 		}
 		var serverOpts []grpc.ServerOption
 		// Session turns can carry embedded image parts, so a single read can exceed the
-		// 4MB gRPC default; raise both directions to 50MB.
-		const maxGRPCMsgSize = 50 * 1024 * 1024
+		// 4MB gRPC default; raise both directions to the shared limit (D125).
 		serverOpts = append(serverOpts,
-			grpc.MaxRecvMsgSize(maxGRPCMsgSize),
-			grpc.MaxSendMsgSize(maxGRPCMsgSize),
+			grpc.MaxRecvMsgSize(adkAgent.MaxGrpcMessageBytes),
+			grpc.MaxSendMsgSize(adkAgent.MaxGrpcMessageBytes),
 		)
 		router := adkAgent.NewRoutingServer(sdk)
 		router.Boundary = true
