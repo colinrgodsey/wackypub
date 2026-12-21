@@ -82,3 +82,38 @@ func TestTokenNameLogging(t *testing.T) {
 	w.Close()
 	os.Stderr = old
 }
+
+// Padded base64 survives the name:token split; empty and duplicate values are refused.
+func TestTokenParsingEdgeCases(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "tok")
+	if err := os.WriteFile(f, []byte("ops:c29tZXBhZGRlZD09\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	set, err := resolveServeTokens(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(set) != 1 || set[0].Value != "c29tZXBhZGRlZD09" || set[0].Name != "ops" {
+		t.Fatalf("padded base64 mangled: %+v", set)
+	}
+	if _, ok := bearerMatchesAny("Bearer c29tZXBhZGRlZD09", set); !ok {
+		t.Fatal("padded token refused")
+	}
+	if err := os.WriteFile(f, []byte("ops:\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveServeTokens(f); err == nil {
+		t.Fatal("empty value accepted")
+	}
+	if err := os.WriteFile(f, []byte("a:x\na:x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveServeTokens(f); err == nil {
+		t.Fatal("duplicate accepted")
+	}
+	// A trailing space in the header must not match.
+	if _, ok := bearerMatchesAny("Bearer x ", []ServeToken{{Name: "a", Value: "x"}}); ok {
+		t.Fatal("trailing space matched")
+	}
+}

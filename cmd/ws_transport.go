@@ -384,7 +384,7 @@ func (l *wsListener) rpcHandler(w http.ResponseWriter, r *http.Request, holder *
 	if os.Getenv("WACKYPUB_LOG_TOKENS") != "" {
 		fmt.Fprintf(os.Stderr, "tcp-serve: bearer accepted name=%s\n", t.Name)
 	}
-	l.rpc(w, r, meth, body, r.Header.Get("wackypub-bridge-hops"), firstToken(holder.tokens()))
+	l.rpc(w, r, meth, body, r.Header.Get("wackypub-bridge-hops"), t.Value)
 }
 
 // wsRPCMethodKnown reports whether meth is a method of the registered service.

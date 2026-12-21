@@ -77,6 +77,11 @@ func resolveServeTokens(tokenFile string) ([]ServeToken, error) {
 		if value == "" {
 			return nil, fmt.Errorf("token line %d has an empty value", i+1)
 		}
+		for _, e := range out {
+			if e.Value == value || e.Name == name {
+				return nil, fmt.Errorf("duplicate token name or value at line %d", i+1)
+			}
+		}
 		out = append(out, ServeToken{Name: name, Value: value})
 	}
 	if len(out) == 0 {
@@ -271,7 +276,7 @@ apply to --listen only.`,
 				}
 				ctx := metadata.NewIncomingContext(r.Context(), md)
 				st := &rpcStream{ctx: ctx, w: w, mu: mu, body: body}
-				if _, ok := bearerMatchesAny(r.Header.Get("Authorization"), tokens); !ok {
+				if _, ok := bearerMatchesAny(r.Header.Get("Authorization"), holder.tokens()); !ok {
 					writeRPCFrame(w, st.mu, rpcFrameStatus, statusBytes(codes.Unauthenticated, "unauthorized"))
 					return
 				}
@@ -281,17 +286,6 @@ apply to --listen only.`,
 				stop()
 				st.finish(err)
 			}
-			// SIGHUP re-reads the token source and swaps the set under every face.
-			sighup := make(chan os.Signal, 1)
-			signal.Notify(sighup, syscall.SIGHUP)
-			go func() {
-				for range sighup {
-					if t, err := resolveServeTokens(serveTokenFile); err == nil {
-						holder.set(t)
-						fmt.Fprintf(os.Stderr, "tcp-serve: tokens reloaded\n")
-					}
-				}
-			}()
 			if wsLis, err = listenWS(wsListenAddr, holder, rpcFn); err != nil {
 				return err
 			}
@@ -307,6 +301,22 @@ apply to --listen only.`,
 		if err != nil {
 			return fmt.Errorf("listen %s: %w", listenAddr, err)
 		}
+
+		// SIGHUP re-reads the token source and swaps the set under every face; a reload error
+		// is reported, not swallowed.
+		sighup := make(chan os.Signal, 1)
+		signal.Notify(sighup, syscall.SIGHUP)
+		go func() {
+			for range sighup {
+				switch t, err := resolveServeTokens(serveTokenFile); {
+				case err != nil:
+					fmt.Fprintf(os.Stderr, "tcp-serve: token reload failed: %v\n", err)
+				default:
+					holder.set(t)
+					fmt.Fprintf(os.Stderr, "tcp-serve: tokens reloaded\n")
+				}
+			}
+		}()
 
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
