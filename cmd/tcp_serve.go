@@ -70,7 +70,7 @@ func resolveServeTokens(tokenFile string) ([]ServeToken, error) {
 		if line == "" {
 			continue
 		}
-		name, value := line, fmt.Sprintf("t%d", i+1)
+		name, value := fmt.Sprintf("t%d", i+1), line
 		if j := strings.Index(line, "="); j > 0 {
 			name, value = line[:j], line[j+1:]
 		}
