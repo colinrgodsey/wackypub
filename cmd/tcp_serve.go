@@ -150,10 +150,18 @@ func checkToken(ctx context.Context, tokens []ServeToken) error {
 	}
 	vals := md.Get("authorization")
 	for _, v := range vals {
-		if _, ok := bearerMatchesAny(v, tokens); ok {
+		if t, ok := bearerMatchesAny(v, tokens); ok {
+			if os.Getenv("WACKYPUB_LOG_TOKENS") != "" {
+				fmt.Fprintf(os.Stderr, "tcp-serve: bearer accepted name=%s\n", t.Name)
+			}
 			return nil
 		}
 	}
+	names := make([]string, 0, len(tokens))
+	for _, t := range tokens {
+		names = append(names, t.Name)
+	}
+	fmt.Fprintf(os.Stderr, "tcp-serve: bearer rejected names=%v\n", names)
 	return status.Error(codes.Unauthenticated, "invalid bearer token")
 }
 
