@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openai/openai-go/v3"
 	"google.golang.org/adk/v2/model"
 )
 
@@ -384,14 +386,12 @@ const quotaResetTimeLayout = "2006-01-02 15:04:05"
 //	... resets at 2026-09-19 12:14:43 ...
 var quotaResetRe = regexp.MustCompile(`(?i)reset\s+at\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})`)
 
-// ParseQuotaResetHint extracts a backend-supplied quota reset timestamp from an error
-// message when present (e.g. z.ai 429 bodies "Your limit will reset at 2026-09-19 12:14:43",
-// or generic "resets at <time>"). Returns (zero time, false) when absent or unparseable.
-func ParseQuotaResetHint(err error) (time.Time, bool) {
-	if err == nil {
-		return time.Time{}, false
-	}
-	m := quotaResetRe.FindStringSubmatch(err.Error())
+// parseQuotaResetHintText scans raw text for a backend-supplied quota reset
+// timestamp (e.g. z.ai 429 bodies "Your limit will reset at 2026-09-19 12:14:43",
+// or generic "resets at <time>"). Returns (zero time, false) when absent or
+// unparseable.
+func parseQuotaResetHintText(text string) (time.Time, bool) {
+	m := quotaResetRe.FindStringSubmatch(text)
 	if len(m) < 2 {
 		return time.Time{}, false
 	}
@@ -400,4 +400,28 @@ func ParseQuotaResetHint(err error) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return t, true
+}
+
+// ParseQuotaResetHint extracts a backend-supplied quota reset timestamp from an
+// error when present. Newer OpenAI SDK errors keep the provider message in a
+// structured field and no longer include it in Error(), so the structured error
+// is inspected as well as the formatted text. Returns (zero time, false) when
+// absent or unparseable.
+func ParseQuotaResetHint(err error) (time.Time, bool) {
+	if err == nil {
+		return time.Time{}, false
+	}
+	if t, ok := parseQuotaResetHintText(err.Error()); ok {
+		return t, true
+	}
+	var apiErr *openai.Error
+	if errors.As(err, &apiErr) && apiErr != nil {
+		if t, ok := parseQuotaResetHintText(apiErr.Message); ok {
+			return t, true
+		}
+		if t, ok := parseQuotaResetHintText(apiErr.RawJSON()); ok {
+			return t, true
+		}
+	}
+	return time.Time{}, false
 }
