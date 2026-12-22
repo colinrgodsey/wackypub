@@ -155,7 +155,6 @@ service AgentService {
   // Enforces workspace allowlist authorization.
   rpc DeleteScratchpad(DeleteScratchpadRequest) returns (DeleteScratchpadResponse);
 
-
   // GenerateTurnStream generates the next assistant turn for an agent whose session
   // already contains pending history, streaming text chunks to the caller as the model
   // produces them. The request carries no user message - the turn continues from whatever
@@ -1356,4 +1355,3 @@ message SessionEvent {
     TurnUsage usage = 10;
   }
 }
-
