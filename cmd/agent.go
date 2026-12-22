@@ -414,21 +414,46 @@ Acquires the session lock for the duration of the operation.`,
 
 		ctx, stop := signalCtx()
 		defer stop()
-		first := true
-		for text, err := range generateTurnStreamProto(sdk, ctx, agentID) {
-			if err != nil {
-				return err
-			}
-			if text != "" {
-				if !first {
-					fmt.Println()
-				}
-				fmt.Println(text)
-				first = false
-			}
-		}
-		return nil
+		return printChunkStream(cmd.OutOrStdout(), generateTurnStreamProto(sdk, ctx, agentID))
 	},
+}
+
+// printChunkStream writes every non-empty chunk of the stream contiguously to w
+// and ends with a single trailing newline. Streaming transports split text at
+// arbitrary boundaries (often mid-word); printing one line per chunk would
+// garble the emitted text, so chunks are concatenated until the stream ends.
+func printChunkStream(w io.Writer, stream iter.Seq2[string, error]) error {
+	for text, err := range stream {
+		if err != nil {
+			return err
+		}
+		if text == "" {
+			continue
+		}
+		if _, err := io.WriteString(w, text); err != nil {
+			return err
+		}
+	}
+	_, err := io.WriteString(w, "\n")
+	return err
+}
+
+// printChunkStreamNoTrailing writes chunks contiguously without adding a
+// trailing newline, for callers (the REPL) that manage their own line break
+// after the turn.
+func printChunkStreamNoTrailing(w io.Writer, stream iter.Seq2[string, error]) error {
+	for text, err := range stream {
+		if err != nil {
+			return err
+		}
+		if text == "" {
+			continue
+		}
+		if _, err := io.WriteString(w, text); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // wackypub agent <agent_id> strip-signatures OR wackypub agent strip-signatures <agent_id>
@@ -998,22 +1023,9 @@ what's printed, though it is still persisted to session.jsonl).`,
 		if asyncFlag {
 			ctx = adkAgent.WithSkipCycleCheck(ctx, true)
 		}
-		first := true
-		for text, err := range addAndGenerateTurnStreamProto(sdk, ctx, agentID, userMsg, func(w string) {
+		return printChunkStream(cmd.OutOrStdout(), addAndGenerateTurnStreamProto(sdk, ctx, agentID, userMsg, func(w string) {
 			cmd.PrintErrln(w)
-		}) {
-			if err != nil {
-				return err
-			}
-			if text != "" {
-				if !first {
-					fmt.Println()
-				}
-				fmt.Println(text)
-				first = false
-			}
-		}
-		return nil
+		}))
 	},
 }
 
@@ -1141,21 +1153,10 @@ real terminal, not something an agent should invoke on itself via run_command.`,
 				break
 			}
 
-			first := true
-			for text, err := range addAndGenerateTurnStreamProto(sdk, ctx, agentID, line, func(w string) {
+			if err := printChunkStreamNoTrailing(cmd.OutOrStdout(), addAndGenerateTurnStreamProto(sdk, ctx, agentID, line, func(w string) {
 				cmd.PrintErrln(w)
-			}) {
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-					break
-				}
-				if text != "" {
-					if !first {
-						fmt.Println()
-					}
-					fmt.Println(text)
-					first = false
-				}
+			})); err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			}
 			fmt.Println()
 		}
