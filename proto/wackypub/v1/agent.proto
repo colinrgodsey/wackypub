@@ -815,7 +815,9 @@ message SearchScratchpadRequest {
   // query is the text string or regex pattern to search for. Required.
   string query = 3;
 
-  // case_sensitive specifies whether matching is case-sensitive. Unset means smart-case: case-insensitive unless the query contains an uppercase letter.  optional bool case_sensitive = 4;
+  // case_sensitive specifies whether matching is case-sensitive. Unset means
+  // smart-case: case-insensitive unless the query has an uppercase letter.
+  optional bool case_sensitive = 4;
 
   // use_regex specifies whether query should be evaluated as a regular expression.
   bool use_regex = 5;
@@ -844,6 +846,9 @@ message SearchScratchpadResponse {
 
   // matches contains the individual line match results.
   repeated ScratchpadMatch matches = 5;
+
+  // note carries the zero-match case-insensitive count when nothing matched.
+  string note = 6;
 }
 
 // ScratchpadMatch captures a single matching line in a scratchpad search.
