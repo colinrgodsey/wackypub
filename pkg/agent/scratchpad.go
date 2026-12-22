@@ -719,6 +719,7 @@ type SearchScratchpadResult struct {
 	TotalMatches int               `json:"total_matches"`
 	MaxResults   int               `json:"max_results"`
 	Matches      []ScratchpadMatch `json:"matches"`
+	Note         string            `json:"note,omitempty"`
 }
 
 // SearchScratchpad searches a specific scratchpad entry (by ID) for query according to D25/D30.
@@ -733,7 +734,7 @@ func SearchScratchpad(agentDir string, id string, query string, caseSensitive *b
 	if maxResults <= 0 {
 		maxResults = 50
 	}
-	isCaseSensitive := true
+	isCaseSensitive := hasUpperLetter(query)
 	if caseSensitive != nil {
 		isCaseSensitive = *caseSensitive
 	}
@@ -768,6 +769,7 @@ func SearchScratchpad(agentDir string, id string, query string, caseSensitive *b
 	}
 
 	var matches []ScratchpadMatch
+	note := ""
 	totalMatches := 0
 
 	queryLower := ""
@@ -804,7 +806,33 @@ func SearchScratchpad(agentDir string, id string, query string, caseSensitive *b
 		matches = []ScratchpadMatch{}
 	}
 
+	if totalMatches == 0 && isCaseSensitive {
+		ci := strings.ToLower(query)
+
+		n := 0
+		if useRegex {
+			ri, rerr := regexp.Compile("(?i)" + query)
+			if rerr == nil {
+				for _, lt := range lines {
+					if ri.MatchString(lt) {
+						n++
+					}
+				}
+			}
+		} else {
+			for _, lt := range lines {
+				if strings.Contains(strings.ToLower(lt), ci) {
+					n++
+				}
+			}
+		}
+
+		if n > 0 {
+			note = "0 matches; " + strconv.Itoa(n) + " ignoring case"
+		}
+	}
 	return &SearchScratchpadResult{
+		Note:         note,
 		ID:           id,
 		Query:        query,
 		TotalMatches: totalMatches,
@@ -897,4 +925,23 @@ func readScratchpadForDiff(agentDir, agentID, id string) (string, error) {
 	// The real read still does the work, so binary entries stay rejected (D48) and the
 	// single-read size cap stays enforced (D63).
 	return GetScratchpad(agentDir, id, nil, nil)
+}
+
+// hasUpperLetter reports whether a query carries an uppercase letter outside regex escapes.
+func hasUpperLetter(query string) bool {
+	esc := false
+	for _, r := range query {
+		if esc {
+			esc = false
+			continue
+		}
+		if r == 92 {
+			esc = true
+			continue
+		}
+		if r >= 65 && r <= 90 {
+			return true
+		}
+	}
+	return false
 }

@@ -2239,7 +2239,7 @@ func (s *AgentSDK) SearchScratchpad(ctx context.Context, req *agentv1.SearchScra
 		}
 	}
 
-	return &agentv1.SearchScratchpadResponse{
+	return &agentv1.SearchScratchpadResponse{Note: res.Note,
 		EntryId:      res.ID,
 		Query:        res.Query,
 		TotalMatches: int32(res.TotalMatches),
