@@ -719,6 +719,7 @@ type SearchScratchpadResult struct {
 	TotalMatches int               `json:"total_matches"`
 	MaxResults   int               `json:"max_results"`
 	Matches      []ScratchpadMatch `json:"matches"`
+	Note         string            `json:"note,omitempty"`
 }
 
 // SearchScratchpad searches a specific scratchpad entry (by ID) for query according to D25/D30.
@@ -733,7 +734,7 @@ func SearchScratchpad(agentDir string, id string, query string, caseSensitive *b
 	if maxResults <= 0 {
 		maxResults = 50
 	}
-	isCaseSensitive := true
+	isCaseSensitive := query != strings.ToLower(query)
 	if caseSensitive != nil {
 		isCaseSensitive = *caseSensitive
 	}
@@ -768,6 +769,7 @@ func SearchScratchpad(agentDir string, id string, query string, caseSensitive *b
 	}
 
 	var matches []ScratchpadMatch
+	note := ""
 	totalMatches := 0
 
 	queryLower := ""
@@ -804,7 +806,19 @@ func SearchScratchpad(agentDir string, id string, query string, caseSensitive *b
 		matches = []ScratchpadMatch{}
 	}
 
-	return &SearchScratchpadResult{
+	if totalMatches == 0 && isCaseSensitive {
+		ci := strings.ToLower(query)
+		n := 0
+		for _, lt := range lines {
+			if strings.Contains(strings.ToLower(lt), ci) {
+				n++
+			}
+		}
+		if n > 0 {
+			note = "0 matches; "+ strconv.Itoa(n) + " ignoring case"
+		}
+	}
+	return &SearchScratchpadResult{Note: note,
 		ID:           id,
 		Query:        query,
 		TotalMatches: totalMatches,

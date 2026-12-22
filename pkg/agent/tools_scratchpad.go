@@ -167,7 +167,7 @@ func registerScratchpadTools(agentDir string, addTool func(tool.Tool)) error {
 	// 4. search_scratchpad
 	searchTool, err := functiontool.New(functiontool.Config{
 		Name:        "search_scratchpad",
-		Description: "Search a specific text scratchpad entry by ID for matching lines. Returns 1-indexed line numbers and precomputed skip_lines for get_scratchpad pagination.",
+		Description: "Search a specific text scratchpad entry by ID for matching lines. Returns 1-indexed line numbers and precomputed skip_lines for get_scratchpad pagination. Matching is case-insensitive unless the query contains an uppercase letter or case_sensitive is set; a zero-match result carries a note with the case-insensitive count.",
 	}, func(ctx agent.Context, args SearchScratchpadArgs) (*SearchScratchpadResult, error) {
 		return SearchScratchpad(agentDir, args.ID, args.Query, args.CaseSensitive, args.Regex, args.MaxResults)
 	})
