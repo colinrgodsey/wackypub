@@ -815,7 +815,7 @@ func SearchScratchpad(agentDir string, id string, query string, caseSensitive *b
 			}
 		}
 		if n > 0 {
-			note = "0 matches; "+ strconv.Itoa(n) + " ignoring case"
+			note = "0 matches; " + strconv.Itoa(n) + " ignoring case"
 		}
 	}
 	return &SearchScratchpadResult{Note: note,

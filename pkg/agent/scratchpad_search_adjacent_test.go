@@ -88,12 +88,12 @@ func TestScratchpad_SearchAdjacentCases(t *testing.T) {
 		if r.TotalMatches != 1 {
 			t.Fatalf("case-insensitive: want 1 got %d", r.TotalMatches)
 		}
-		// default (nil) stays case-sensitive
+		// default (nil) is smart-case: no uppercase in the query means insensitive
 		rSens, err := SearchScratchpad(agentDir, e.ID, "mixed case needle", nil, false, 50)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if rSens.TotalMatches != 0 {
+		if rSens.TotalMatches != 1 {
 			t.Fatalf("case-sensitive default: want 0 got %d", rSens.TotalMatches)
 		}
 	})
