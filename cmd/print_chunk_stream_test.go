@@ -127,3 +127,49 @@ func TestPrintChunkStreamNoTrailing_LeavesNewlineToCaller(t *testing.T) {
 		t.Fatalf("output = %q, want %q (no trailing newline)", got, want)
 	}
 }
+
+// TestPrintChunkStream_PreservesPartSeparator pins the boundary-logic contract
+// for tool-using turns: the part separator "\n\n" arrives from the source
+// (wackyacp emits it at the start of the text run after a tool call) and the
+// CLI must pass it through byte-exactly - standalone separator chunk included -
+// without inserting or stripping any newlines of its own.
+func TestPrintChunkStream_PreservesPartSeparator(t *testing.T) {
+	want := "I will check the logs.\n\nDone, 3 errors found."
+	// The source sends the separator as its own chunk, between the two parts.
+	chunks := []string{"I will check the ", "logs.", "\n\n", "Done, 3 errors ", "found."}
+	stream := func(yield func(string, error) bool) {
+		for _, c := range chunks {
+			if !yield(c, nil) {
+				return
+			}
+		}
+	}
+	var sb strings.Builder
+	if err := printChunkStream(&sb, stream); err != nil {
+		t.Fatalf("printChunkStream: %v", err)
+	}
+	if got := sb.String(); got != want+"\n" {
+		t.Fatalf("output = %q, want %q", got, want+"\n")
+	}
+}
+
+// TestPrintChunkStreamNoTrailing_PreservesPartSeparator: the REPL variant keeps
+// the same separator semantics with no trailing newline.
+func TestPrintChunkStreamNoTrailing_PreservesPartSeparator(t *testing.T) {
+	want := "I will check the logs.\n\nDone, 3 errors found."
+	chunks := []string{"I will check ", "the logs.", "\n\n", "Done, ", "3 errors found."}
+	stream := func(yield func(string, error) bool) {
+		for _, c := range chunks {
+			if !yield(c, nil) {
+				return
+			}
+		}
+	}
+	var sb strings.Builder
+	if err := printChunkStreamNoTrailing(&sb, stream); err != nil {
+		t.Fatalf("printChunkStreamNoTrailing: %v", err)
+	}
+	if got := sb.String(); got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+}
