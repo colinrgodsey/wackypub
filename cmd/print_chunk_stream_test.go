@@ -103,3 +103,27 @@ func splitArbitrary(s string, lengths []int) []string {
 	}
 	return out
 }
+
+// TestPrintChunkStreamNoTrailing_LeavesNewlineToCaller pins the REPL variant:
+// chunks stay contiguous and byte-exact with NO trailing newline, so the REPL's
+// own fmt.Println() owns the line break between turns.
+func TestPrintChunkStreamNoTrailing_LeavesNewlineToCaller(t *testing.T) {
+	want := "The quick brown fox jumps over the lazy dog. " +
+		"The five boxing wizards jump quickly. " +
+		"Pack my box with five dozen liquor jugs."
+	chunks := []string{"The quick bro", "wn fox jumps over the l", "azy dog. The five box", "ing wizards jump quickly. Pack my box with five dozen liquor jugs."}
+	stream := func(yield func(string, error) bool) {
+		for _, c := range chunks {
+			if !yield(c, nil) {
+				return
+			}
+		}
+	}
+	var sb strings.Builder
+	if err := printChunkStreamNoTrailing(&sb, stream); err != nil {
+		t.Fatalf("printChunkStreamNoTrailing: %v", err)
+	}
+	if got := sb.String(); got != want {
+		t.Fatalf("output = %q, want %q (no trailing newline)", got, want)
+	}
+}

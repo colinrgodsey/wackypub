@@ -438,6 +438,24 @@ func printChunkStream(w io.Writer, stream iter.Seq2[string, error]) error {
 	return err
 }
 
+// printChunkStreamNoTrailing writes chunks contiguously without adding a
+// trailing newline, for callers (the REPL) that manage their own line break
+// after the turn.
+func printChunkStreamNoTrailing(w io.Writer, stream iter.Seq2[string, error]) error {
+	for text, err := range stream {
+		if err != nil {
+			return err
+		}
+		if text == "" {
+			continue
+		}
+		if _, err := io.WriteString(w, text); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // wackypub agent <agent_id> strip-signatures OR wackypub agent strip-signatures <agent_id>
 var agentStripSignaturesCmd = &cobra.Command{
 	Use:   "strip-signatures [agent_id]",
@@ -1135,21 +1153,10 @@ real terminal, not something an agent should invoke on itself via run_command.`,
 				break
 			}
 
-			first := true
-			for text, err := range addAndGenerateTurnStreamProto(sdk, ctx, agentID, line, func(w string) {
+			if err := printChunkStreamNoTrailing(cmd.OutOrStdout(), addAndGenerateTurnStreamProto(sdk, ctx, agentID, line, func(w string) {
 				cmd.PrintErrln(w)
-			}) {
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-					break
-				}
-				if text != "" {
-					if !first {
-						fmt.Println()
-					}
-					fmt.Println(text)
-					first = false
-				}
+			})); err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			}
 			fmt.Println()
 		}
