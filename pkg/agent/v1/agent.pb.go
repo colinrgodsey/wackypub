@@ -2895,7 +2895,9 @@ type SearchScratchpadResponse struct {
 	// max_results is the effective maximum results limit applied.
 	MaxResults int32 `protobuf:"varint,4,opt,name=max_results,json=maxResults,proto3" json:"max_results,omitempty"`
 	// matches contains the individual line match results.
-	Matches       []*ScratchpadMatch `protobuf:"bytes,5,rep,name=matches,proto3" json:"matches,omitempty"`
+	Matches []*ScratchpadMatch `protobuf:"bytes,5,rep,name=matches,proto3" json:"matches,omitempty"`
+	// note carries the zero-match case-insensitive count when the search found nothing.
+	Note          string `protobuf:"bytes,6,opt,name=note,proto3" json:"note,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2940,6 +2942,13 @@ func (x *SearchScratchpadResponse) GetEntryId() string {
 func (x *SearchScratchpadResponse) GetQuery() string {
 	if x != nil {
 		return x.Query
+	}
+	return ""
+}
+
+func (x *SearchScratchpadResponse) GetNote() string {
+	if x != nil {
+		return x.Note
 	}
 	return ""
 }

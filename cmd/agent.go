@@ -1537,6 +1537,7 @@ Rejects binary (.dat) entries outright per D48.`,
 			TotalMatches: int(resp.GetTotalMatches()),
 			MaxResults:   int(resp.GetMaxResults()),
 			Matches:      matches,
+			Note:         resp.GetNote(),
 		}
 
 		enc := json.NewEncoder(os.Stdout)

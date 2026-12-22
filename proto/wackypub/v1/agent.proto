@@ -815,8 +815,7 @@ message SearchScratchpadRequest {
   // query is the text string or regex pattern to search for. Required.
   string query = 3;
 
-  // case_sensitive specifies whether matching is case-sensitive (defaults to true if unset).
-  optional bool case_sensitive = 4;
+  // case_sensitive specifies whether matching is case-sensitive. Unset means smart-case: case-insensitive unless the query contains an uppercase letter.  optional bool case_sensitive = 4;
 
   // use_regex specifies whether query should be evaluated as a regular expression.
   bool use_regex = 5;
