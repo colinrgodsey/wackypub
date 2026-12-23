@@ -194,7 +194,15 @@ token comes from --token-file (a 0600 file, the file wins) or
 WACKYPUB_SERVE_TOKEN, never from an argument, and is removed from the
 environment right after it is read so agent tool children and bridge
 processes never inherit it. For remote access prefer an SSH tunnel (ssh -L)
-so the bearer token stays a fallback, not the perimeter.\n
+so the bearer token stays a fallback, not the perimeter.
+
+MCP: --mcp mounts an MCP streamable-HTTP endpoint at /mcp/<scope> on the
+--ws-listen listener (requires --ws-listen; off by default). The URL path scope
+decides which agents the tools see: /mcp/_all_ is every agent, /mcp/<id> is one,
+/mcp/<a>,<b> is several. Auth uses only the 'mcp' line of the token file;
+without it every /mcp request is refused while the other faces keep serving.
+No protocol methods are added - MCP is another way to serve the same
+AgentService.\n
 TLS: provide --tls-cert and --tls-key (a real cert pair) for an encrypted
 listener, or --tls-self-signed to generate an ECDSA P-256 certificate at
 startup (SANs bound to the listen address; the sha256 fingerprint is logged
@@ -227,6 +235,9 @@ apply to --listen only.`,
 		}
 		if !isLoopback(listenAddr) && len(tokens) == 0 {
 			return fmt.Errorf("refusing to bind non-loopback %s without %s or --token-file: remote serving requires a bearer token", listenAddr, serveTokenEnv)
+		}
+		if mcpServe && wsListenAddr == "" {
+			return fmt.Errorf("--mcp requires --ws-listen: the MCP mount lives on the web listener")
 		}
 
 		sdk := adkAgent.NewSDK(wsDir)
@@ -287,6 +298,9 @@ apply to --listen only.`,
 				return err
 			}
 			defer wsLis.Close()
+			if mcpServe {
+				wsLis.mount(mcpPathPrefix, newMCPMount(holder, sdk))
+			}
 			wsServer = grpc.NewServer(serverOpts...)
 		}
 		if tlsConf != nil {
@@ -366,6 +380,7 @@ apply to --listen only.`,
 var (
 	listenAddr     string
 	wsListenAddr   string
+	mcpServe       bool
 	serveTokenFile string
 	tlsCertPath    string
 	tlsKeyPath     string
@@ -383,6 +398,7 @@ var (
 func init() {
 	tcpServeCmd.Flags().StringVar(&listenAddr, "listen", "127.0.0.1:8423", "TCP listen address (loopback by default; non-loopback requires "+serveTokenEnv+")")
 	tcpServeCmd.Flags().StringVar(&wsListenAddr, "ws-listen", "", "also serve over WebSocket at "+wsBridgePath+" on this address, for a reverse proxy with TLS (always requires "+serveTokenEnv+")")
+	tcpServeCmd.Flags().BoolVar(&mcpServe, "mcp", false, "enable the MCP streamable-HTTP mount "+mcpPathPrefix+"<scope> on the --ws-listen web listener; requires --ws-listen and an 'mcp' token line in the token file (off by default)")
 	tcpServeCmd.Flags().StringVar(&serveTokenFile, "token-file", "", "file holding the bearer token; the file wins over "+serveTokenEnv+" and the variable is removed from the environment after reading. The file must not be readable by other users (mode 0600).")
 	tcpServeCmd.Flags().StringVar(&tlsCertPath, "tls-cert", "", "path to the TLS certificate (PEM); requires --tls-key")
 	tcpServeCmd.Flags().StringVar(&tlsKeyPath, "tls-key", "", "path to the TLS private key (PEM); requires --tls-cert")
