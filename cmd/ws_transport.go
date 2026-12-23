@@ -268,6 +268,12 @@ func (l *wsListener) Close() error {
 
 func (l *wsListener) Addr() net.Addr { return l.tcp.Addr() }
 
+// mount registers an additional route on the listener's HTTP mux. It is safe to
+// call while the server is serving.
+func (l *wsListener) mount(prefix string, h http.Handler) {
+	l.http.Handler.(*http.ServeMux).Handle(prefix, h)
+}
+
 // bearerMatches compares an Authorization value with the expected token in constant time.
 func bearerMatches(header, token string) bool {
 	return subtle.ConstantTimeCompare([]byte(header), []byte("Bearer "+token)) == 1
