@@ -152,7 +152,7 @@ func (m *mcpMount) mcpToken() (string, bool) {
 // audit logs method, path, Origin and HTTP status. It never sees or logs the
 // Authorization header, so tokens cannot leak into the log.
 func (m *mcpMount) audit(r *http.Request, status int) {
-	m.logf("request method=%s path=%s origin=%q status=%d", r.Method, r.URL.Path, r.Header.Get("Origin"), status)
+	m.logf("request method=%s path=%q origin=%q status=%d", r.Method, r.URL.Path, r.Header.Get("Origin"), status)
 }
 
 func (m *mcpMount) validAgents(ctx context.Context) ([]string, error) {
@@ -196,7 +196,7 @@ func (m *mcpMount) listAgents(scope mcpScope) func(context.Context, *mcp.CallToo
 		for _, o := range locks.Observations {
 			busy[o.AgentId] = o.LockExists && o.HolderPidValid && o.HolderAlive
 		}
-		var entries []listAgentsEntry
+		entries := []listAgentsEntry{}
 		for _, id := range agents.AgentIds {
 			if !scope.all && !slices.Contains(scope.agents, id) {
 				continue

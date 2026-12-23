@@ -484,3 +484,65 @@ func TestMCPStatelessRefusesGET(t *testing.T) {
 		t.Errorf("GET with valid token: expected 405, got %d", resp.StatusCode)
 	}
 }
+
+// An encoded newline in the path must not forge log lines: the audit log
+// quotes the decoded path, so the whole request stays on one line.
+func TestMCPLogPathIsQuoted(t *testing.T) {
+	_, srv, logBuf := mcpTestServer(t, mcpTestTokens)
+	client := srv.Client()
+	status, _, _ := mcpRPC(t, client, srv.URL+mcpPathPrefix+"x%0Atcp-serve:%20mcp:%20FORGED", "", "initialize", map[string]any{
+		"protocolVersion": "2025-06-18",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "t", "version": "0"},
+	}, 1)
+	if status != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", status)
+	}
+	log := logBuf.String()
+	if strings.Contains(log, "\ntcp-serve: mcp: FORGED") {
+		t.Errorf("forged log line injected; log: %q", log)
+	}
+	if !strings.Contains(log, `path="/mcp/x\ntcp-serve: mcp: FORGED"`) {
+		t.Errorf("path was not quoted; log: %q", log)
+	}
+	lines := strings.Split(strings.TrimSpace(log), "\n")
+	if len(lines) != 1 {
+		t.Errorf("expected exactly one log line, got %d: %q", len(lines), log)
+	}
+}
+
+// An empty workspace yields an empty JSON array, not null.
+func TestMCPListAgentsEmptyIsArray(t *testing.T) {
+	sdk := adkAgent.NewSDK(t.TempDir()) // no agent dirs at all
+	holder := &tokensHolder{tk: mcpTestTokens}
+	mount := newMCPMount(holder, sdk)
+	mux := http.NewServeMux()
+	mux.Handle(mcpPathPrefix, mount)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	client := srv.Client()
+	mcpInitialize(t, client, srv.URL, "_all_", "mcp-secret")
+	status, hdr, body := mcpRPC(t, client, srv.URL+mcpPathPrefix+"_all_", "mcp-secret", "tools/call", map[string]any{
+		"name":      "list_agents",
+		"arguments": map[string]any{},
+	}, 2)
+	if status != http.StatusOK {
+		t.Fatalf("expected 200, got %d body %s", status, body)
+	}
+	var resp struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(mcpJSON(t, hdr, body), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Result.Content) != 1 {
+		t.Fatalf("expected one content item, got %d", len(resp.Result.Content))
+	}
+	if resp.Result.Content[0].Text != "[]" {
+		t.Errorf("expected [] for an empty workspace, got %q", resp.Result.Content[0].Text)
+	}
+}
