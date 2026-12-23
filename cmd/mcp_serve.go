@@ -9,7 +9,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 
 	adkAgent "github.com/colinrgodsey/wackypub/pkg/agent"
 	agentv1 "github.com/colinrgodsey/wackypub/pkg/agent/v1"
@@ -24,13 +23,9 @@ const mcpPathPrefix = "/mcp/"
 // server keeps serving.
 const mcpTokenName = "mcp"
 
-// mcpSessionHeader is the streamable-HTTP session header the go-sdk uses.
-const mcpSessionHeader = "Mcp-Session-Id"
-
 type mcpScope struct {
-	all       bool
-	agents    []string // sorted agent ids when !all
-	canonical string   // session-binding key: "_all_" or sorted, comma-joined ids
+	all    bool
+	agents []string // sorted agent ids when !all
 }
 
 type mcpHTTPError struct {
@@ -48,23 +43,26 @@ type mcpMount struct {
 	sdk    *adkAgent.AgentSDK
 	inner  *mcp.StreamableHTTPHandler
 	logf   func(format string, args ...any)
-
-	mu           sync.Mutex
-	sessionScope map[string]string // session id -> canonical scope it was opened on
 }
 
 func newMCPMount(holder *tokensHolder, sdk *adkAgent.AgentSDK) *mcpMount {
 	m := &mcpMount{
-		holder:       holder,
-		sdk:          sdk,
-		logf:         func(format string, args ...any) { fmt.Fprintf(os.Stderr, "tcp-serve: mcp: "+format+"\n", args...) },
-		sessionScope: map[string]string{},
+		holder: holder,
+		sdk:    sdk,
+		logf:   func(format string, args ...any) { fmt.Fprintf(os.Stderr, "tcp-serve: mcp: "+format+"\n", args...) },
 	}
 	// DNS-rebinding protection stays off: the bearer token is the gate (the other
 	// faces have no Host check either), and a loopback listener behind a tunnel
 	// sees the public Host header, which this protection would refuse.
+	//
+	// Stateless mode is deliberate: each request gets a temporary session that is
+	// closed when the request completes. Stateful sessions let an open client
+	// stream block server shutdown, race new clients into random refusals, and
+	// are never released. With no sessions there is also nothing to bind a scope
+	// to - the path scope is re-resolved on every request.
 	m.inner = mcp.NewStreamableHTTPHandler(m.serverForRequest, &mcp.StreamableHTTPOptions{
 		DisableLocalhostProtection: true,
+		Stateless:                  true,
 	})
 	return m
 }
@@ -72,14 +70,14 @@ func newMCPMount(holder *tokensHolder, sdk *adkAgent.AgentSDK) *mcpMount {
 func (m *mcpMount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	token, has := m.mcpToken()
 	if !has || !bearerMatches(r.Header.Get("Authorization"), token) {
-		m.audit(r, "unauthorized")
+		m.audit(r, http.StatusUnauthorized)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 
 	valid, err := m.validAgents(r.Context())
 	if err != nil {
-		m.audit(r, "error")
+		m.audit(r, http.StatusInternalServerError)
 		http.Error(w, "list agents: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -87,42 +85,57 @@ func (m *mcpMount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var herr *mcpHTTPError
 		if errors.As(err, &herr) {
-			m.audit(r, "scope-refused")
+			m.audit(r, herr.status)
 			http.Error(w, herr.msg, herr.status)
 			return
 		}
-		m.audit(r, "error")
+		m.audit(r, http.StatusInternalServerError)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	sessionID := r.Header.Get(mcpSessionHeader)
-	if sessionID != "" {
-		m.mu.Lock()
-		bound, ok := m.sessionScope[sessionID]
-		m.mu.Unlock()
-		if !ok || bound != scope.canonical {
-			m.audit(r, "session-scope-mismatch")
-			http.Error(w, "session is bound to a different scope", http.StatusNotFound)
-			return
-		}
-	}
-
+	sw := &mcpStatusWriter{ResponseWriter: w}
 	ctx := context.WithValue(r.Context(), mcpScopeKey{}, scope)
-	m.inner.ServeHTTP(w, r.WithContext(ctx))
+	m.inner.ServeHTTP(sw, r.WithContext(ctx))
+	m.audit(r, sw.statusCode())
+}
 
-	if sessionID == "" {
-		if id := w.Header().Get(mcpSessionHeader); id != "" {
-			m.mu.Lock()
-			m.sessionScope[id] = scope.canonical
-			m.mu.Unlock()
-		}
-	} else if r.Method == http.MethodDelete {
-		m.mu.Lock()
-		delete(m.sessionScope, sessionID)
-		m.mu.Unlock()
+// mcpStatusWriter captures the response status so the audit log records what
+// the go-sdk actually answered, not an assumed success. Unwrap and Flush keep
+// the optional interfaces the streamable handler relies on.
+type mcpStatusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *mcpStatusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *mcpStatusWriter) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
 	}
-	m.audit(r, "ok")
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *mcpStatusWriter) Flush() {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *mcpStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *mcpStatusWriter) statusCode() int {
+	if w.status == 0 {
+		return http.StatusOK
+	}
+	return w.status
 }
 
 type mcpScopeKey struct{}
@@ -136,10 +149,10 @@ func (m *mcpMount) mcpToken() (string, bool) {
 	return "", false
 }
 
-// audit logs method, path, Origin and result. It never sees or logs the
+// audit logs method, path, Origin and HTTP status. It never sees or logs the
 // Authorization header, so tokens cannot leak into the log.
-func (m *mcpMount) audit(r *http.Request, result string) {
-	m.logf("request method=%s path=%s origin=%q result=%s", r.Method, r.URL.Path, r.Header.Get("Origin"), result)
+func (m *mcpMount) audit(r *http.Request, status int) {
+	m.logf("request method=%s path=%s origin=%q status=%d", r.Method, r.URL.Path, r.Header.Get("Origin"), status)
 }
 
 func (m *mcpMount) validAgents(ctx context.Context) ([]string, error) {
@@ -215,7 +228,7 @@ func parseMCPScope(path string, valid []string) (mcpScope, error) {
 		parts = append(parts, p)
 	}
 	if len(parts) == 1 && parts[0] == "_all_" {
-		return mcpScope{all: true, canonical: "_all_"}, nil
+		return mcpScope{all: true}, nil
 	}
 	for _, p := range parts {
 		if p == "_all_" {
@@ -226,5 +239,5 @@ func parseMCPScope(path string, valid []string) (mcpScope, error) {
 		}
 	}
 	slices.Sort(parts)
-	return mcpScope{agents: parts, canonical: strings.Join(parts, ",")}, nil
+	return mcpScope{agents: parts}, nil
 }

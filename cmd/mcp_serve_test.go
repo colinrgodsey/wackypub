@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	adkAgent "github.com/colinrgodsey/wackypub/pkg/agent"
@@ -50,7 +51,7 @@ func mcpTestServer(t *testing.T, tokens []ServeToken) (*mcpMount, *httptest.Serv
 	return mount, srv, &logBuf
 }
 
-func mcpRPC(t *testing.T, client *http.Client, url, token, session, method string, params any, id any) (int, http.Header, []byte) {
+func mcpRPC(t *testing.T, client *http.Client, url, token, method string, params any, id any) (int, http.Header, []byte) {
 	t.Helper()
 	body := map[string]any{"jsonrpc": "2.0", "method": method}
 	if id != nil {
@@ -71,9 +72,6 @@ func mcpRPC(t *testing.T, client *http.Client, url, token, session, method strin
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	if session != "" {
-		req.Header.Set(mcpSessionHeader, session)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -101,9 +99,9 @@ func mcpJSON(t *testing.T, header http.Header, body []byte) []byte {
 	return body
 }
 
-func mcpInitialize(t *testing.T, client *http.Client, base, scope, token string) string {
+func mcpInitialize(t *testing.T, client *http.Client, base, scope, token string) http.Header {
 	t.Helper()
-	status, hdr, body := mcpRPC(t, client, base+mcpPathPrefix+scope, token, "", "initialize", map[string]any{
+	status, hdr, body := mcpRPC(t, client, base+mcpPathPrefix+scope, token, "initialize", map[string]any{
 		"protocolVersion": "2025-06-18",
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "test-client", "version": "0.0.1"},
@@ -111,17 +109,12 @@ func mcpInitialize(t *testing.T, client *http.Client, base, scope, token string)
 	if status != http.StatusOK {
 		t.Fatalf("initialize %s: status %d body %s", scope, status, body)
 	}
-	session := hdr.Get(mcpSessionHeader)
-	if session == "" {
-		t.Fatalf("initialize %s: no %s header", scope, mcpSessionHeader)
-	}
-	mcpRPC(t, client, base+mcpPathPrefix+scope, token, session, "notifications/initialized", map[string]any{}, nil)
-	return session
+	return hdr
 }
 
-func mcpListAgents(t *testing.T, client *http.Client, base, scope, token, session string) []listAgentsEntry {
+func mcpListAgents(t *testing.T, client *http.Client, base, scope, token string) []listAgentsEntry {
 	t.Helper()
-	status, hdr, body := mcpRPC(t, client, base+mcpPathPrefix+scope, token, session, "tools/call", map[string]any{
+	status, hdr, body := mcpRPC(t, client, base+mcpPathPrefix+scope, token, "tools/call", map[string]any{
 		"name":      "list_agents",
 		"arguments": map[string]any{},
 	}, 2)
@@ -153,8 +146,11 @@ var mcpTestTokens = []ServeToken{{Name: "mcp", Value: "mcp-secret"}, {Name: "t1"
 func TestMCPInitializeAndListAgents(t *testing.T) {
 	_, srv, _ := mcpTestServer(t, mcpTestTokens)
 	client := srv.Client()
-	session := mcpInitialize(t, client, srv.URL, "_all_", "mcp-secret")
-	entries := mcpListAgents(t, client, srv.URL, "_all_", "mcp-secret", session)
+	hdr := mcpInitialize(t, client, srv.URL, "_all_", "mcp-secret")
+	if hdr.Get("Mcp-Session-Id") != "" {
+		t.Error("stateless mode must not issue a session id")
+	}
+	entries := mcpListAgents(t, client, srv.URL, "_all_", "mcp-secret")
 	if len(entries) != 2 {
 		t.Fatalf("expected 2 agents, got %v", entries)
 	}
@@ -179,7 +175,7 @@ func TestMCPAuth(t *testing.T) {
 		{"missing token", ""},
 		{"different valid token", "other-secret"},
 	} {
-		status, _, body := mcpRPC(t, client, url, tc.token, "", "initialize", map[string]any{
+		status, _, body := mcpRPC(t, client, url, tc.token, "initialize", map[string]any{
 			"protocolVersion": "2025-06-18",
 			"capabilities":    map[string]any{},
 			"clientInfo":      map[string]any{"name": "t", "version": "0"},
@@ -198,15 +194,13 @@ func TestMCPScope(t *testing.T) {
 	_, srv, _ := mcpTestServer(t, mcpTestTokens)
 	client := srv.Client()
 
-	session := mcpInitialize(t, client, srv.URL, "dranbo", "mcp-secret")
-	entries := mcpListAgents(t, client, srv.URL, "dranbo", "mcp-secret", session)
+	entries := mcpListAgents(t, client, srv.URL, "dranbo", "mcp-secret")
 	if len(entries) != 1 || entries[0].Agent != "dranbo" {
 		t.Errorf("single scope: expected only dranbo, got %v", entries)
 	}
 
 	for _, scope := range []string{"dranbo,archon", "dranbo%2Carchon"} {
-		session := mcpInitialize(t, client, srv.URL, scope, "mcp-secret")
-		entries := mcpListAgents(t, client, srv.URL, scope, "mcp-secret", session)
+		entries := mcpListAgents(t, client, srv.URL, scope, "mcp-secret")
 		if len(entries) != 2 {
 			t.Errorf("scope %s: expected 2 agents, got %v", scope, entries)
 		}
@@ -220,7 +214,7 @@ func TestMCPScope(t *testing.T) {
 		{"", http.StatusBadRequest},
 		{"_all_,dranbo", http.StatusBadRequest},
 	} {
-		status, _, body := mcpRPC(t, client, srv.URL+mcpPathPrefix+tc.scope, "mcp-secret", "", "initialize", map[string]any{
+		status, _, body := mcpRPC(t, client, srv.URL+mcpPathPrefix+tc.scope, "mcp-secret", "initialize", map[string]any{
 			"protocolVersion": "2025-06-18",
 			"capabilities":    map[string]any{},
 			"clientInfo":      map[string]any{"name": "t", "version": "0"},
@@ -231,31 +225,31 @@ func TestMCPScope(t *testing.T) {
 	}
 }
 
-func TestMCPSessionBoundToScope(t *testing.T) {
+// In stateless mode there is no session to switch: every request re-resolves
+// its scope from its own path, so consecutive calls on different paths each
+// see exactly their own agents.
+func TestMCPStatelessScopePerRequest(t *testing.T) {
 	_, srv, _ := mcpTestServer(t, mcpTestTokens)
 	client := srv.Client()
-	session := mcpInitialize(t, client, srv.URL, "dranbo", "mcp-secret")
 
-	// Same session on a different path scope: refused.
-	status, _, body := mcpRPC(t, client, srv.URL+mcpPathPrefix+"archon", "mcp-secret", session, "tools/call", map[string]any{
-		"name":      "list_agents",
-		"arguments": map[string]any{},
-	}, 2)
-	if status != http.StatusNotFound {
-		t.Errorf("cross-scope session: expected 404, got %d body %s", status, body)
-	}
-
-	// Same session on its own scope: works.
-	entries := mcpListAgents(t, client, srv.URL, "dranbo", "mcp-secret", session)
+	entries := mcpListAgents(t, client, srv.URL, "dranbo", "mcp-secret")
 	if len(entries) != 1 || entries[0].Agent != "dranbo" {
-		t.Errorf("own-scope session: expected dranbo only, got %v", entries)
+		t.Errorf("dranbo scope: expected only dranbo, got %v", entries)
+	}
+	entries = mcpListAgents(t, client, srv.URL, "archon", "mcp-secret")
+	if len(entries) != 1 || entries[0].Agent != "archon" {
+		t.Errorf("archon scope: expected only archon, got %v", entries)
+	}
+	entries = mcpListAgents(t, client, srv.URL, "_all_", "mcp-secret")
+	if len(entries) != 2 {
+		t.Errorf("_all_ scope: expected 2 agents, got %v", entries)
 	}
 }
 
 func TestMCPNoTokenLineFailClosed(t *testing.T) {
 	_, srv, _ := mcpTestServer(t, []ServeToken{{Name: "t1", Value: "other-secret"}})
 	client := srv.Client()
-	status, _, _ := mcpRPC(t, client, srv.URL+mcpPathPrefix+"_all_", "other-secret", "", "initialize", map[string]any{
+	status, _, _ := mcpRPC(t, client, srv.URL+mcpPathPrefix+"_all_", "other-secret", "initialize", map[string]any{
 		"protocolVersion": "2025-06-18",
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "t", "version": "0"},
@@ -304,7 +298,7 @@ func TestMCPHotReload(t *testing.T) {
 	if err := reloadTokens(holder, tokenFile); err != nil {
 		t.Fatal(err)
 	}
-	status, _, _ := mcpRPC(t, client, srv.URL+mcpPathPrefix+"_all_", "mcp-secret", "", "initialize", map[string]any{
+	status, _, _ := mcpRPC(t, client, srv.URL+mcpPathPrefix+"_all_", "mcp-secret", "initialize", map[string]any{
 		"protocolVersion": "2025-06-18",
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "t", "version": "0"},
@@ -318,7 +312,7 @@ func TestMCPHotReload(t *testing.T) {
 	if err := reloadTokens(holder, tokenFile); err != nil {
 		t.Fatal(err)
 	}
-	status, _, _ = mcpRPC(t, client, srv.URL+mcpPathPrefix+"_all_", "mcp-secret", "", "initialize", map[string]any{
+	status, _, _ = mcpRPC(t, client, srv.URL+mcpPathPrefix+"_all_", "mcp-secret", "initialize", map[string]any{
 		"protocolVersion": "2025-06-18",
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "t", "version": "0"},
@@ -348,7 +342,7 @@ func TestMCPOriginLoggedTokensNever(t *testing.T) {
 	resp.Body.Close()
 
 	// A refused request with a wrong token is logged too - without the token.
-	status, _, _ := mcpRPC(t, client, srv.URL+mcpPathPrefix+"_all_", "wrong-secret", "", "initialize", map[string]any{
+	status, _, _ := mcpRPC(t, client, srv.URL+mcpPathPrefix+"_all_", "wrong-secret", "initialize", map[string]any{
 		"protocolVersion": "2025-06-18",
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "t", "version": "0"},
@@ -360,6 +354,9 @@ func TestMCPOriginLoggedTokensNever(t *testing.T) {
 	log := logBuf.String()
 	if !strings.Contains(log, "https://claude.example") {
 		t.Errorf("origin not logged; log: %s", log)
+	}
+	if !strings.Contains(log, "status=200") || !strings.Contains(log, "status=401") {
+		t.Errorf("audit log must record real statuses; log: %s", log)
 	}
 	for _, secret := range []string{"mcp-secret", "wrong-secret", "other-secret"} {
 		if strings.Contains(log, secret) {
@@ -400,5 +397,71 @@ func TestMCPFlagOffNoRoute(t *testing.T) {
 	resp2.Body.Close()
 	if resp2.StatusCode != http.StatusUnauthorized {
 		t.Errorf("flag on, no token: expected 401, got %d", resp2.StatusCode)
+	}
+}
+
+// Concurrent clients must never be refused at random: stateless mode keeps no
+// session state that could race a new arrival.
+func TestMCPConcurrentClients(t *testing.T) {
+	_, srv, _ := mcpTestServer(t, mcpTestTokens)
+	client := srv.Client()
+
+	const workers = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, workers*2)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			scope := "_all_"
+			if i%2 == 0 {
+				scope = "dranbo"
+			}
+			url := srv.URL + mcpPathPrefix + scope
+			body := map[string]any{"jsonrpc": "2.0", "id": i, "method": "initialize", "params": map[string]any{
+				"protocolVersion": "2025-06-18",
+				"capabilities":    map[string]any{},
+				"clientInfo":      map[string]any{"name": "t", "version": "0"},
+			}}
+			raw, _ := json.Marshal(body)
+			req, _ := http.NewRequest(http.MethodPost, url, bytes.NewReader(raw))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			req.Header.Set("Authorization", "Bearer mcp-secret")
+			resp, err := client.Do(req)
+			if err != nil {
+				errs <- err
+				return
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				errs <- fmt.Errorf("worker %d initialize: status %d", i, resp.StatusCode)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+}
+
+// Stateless mode serves POST only: no client can open a long-lived GET stream
+// that would block server shutdown.
+func TestMCPStatelessRefusesGET(t *testing.T) {
+	_, srv, _ := mcpTestServer(t, mcpTestTokens)
+	req, err := http.NewRequest(http.MethodGet, srv.URL+mcpPathPrefix+"_all_", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer mcp-secret")
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("GET with valid token: expected 405, got %d", resp.StatusCode)
 	}
 }
