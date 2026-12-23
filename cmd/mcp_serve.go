@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	adkAgent "github.com/colinrgodsey/wackypub/pkg/agent"
 	agentv1 "github.com/colinrgodsey/wackypub/pkg/agent/v1"
@@ -43,14 +44,21 @@ type mcpMount struct {
 	sdk    *adkAgent.AgentSDK
 	inner  *mcp.StreamableHTTPHandler
 	logf   func(format string, args ...any)
+	runner *mcpRunner
+
+	cursorMu sync.Mutex
+	cursors  map[string]int64 // last seq seen per agent, for delta reads
 }
 
 func newMCPMount(holder *tokensHolder, sdk *adkAgent.AgentSDK) *mcpMount {
+	logf := func(format string, args ...any) { fmt.Fprintf(os.Stderr, "tcp-serve: mcp: "+format+"\n", args...) }
 	m := &mcpMount{
-		holder: holder,
-		sdk:    sdk,
-		logf:   func(format string, args ...any) { fmt.Fprintf(os.Stderr, "tcp-serve: mcp: "+format+"\n", args...) },
+		holder:  holder,
+		sdk:     sdk,
+		logf:    logf,
+		cursors: map[string]int64{},
 	}
+	m.runner = newMCPRunner(sdk, logf)
 	// DNS-rebinding protection stays off: the bearer token is the gate (the other
 	// faces have no Host check either), and a loopback listener behind a tunnel
 	// sees the public Host header, which this protection would refuse.
@@ -163,17 +171,39 @@ func (m *mcpMount) validAgents(ctx context.Context) ([]string, error) {
 	return res.AgentIds, nil
 }
 
-// serverForRequest is the go-sdk's per-session server factory. The wrapper has
-// already validated the scope and stored it on the request context.
+// serverForRequest is the go-sdk's per-request server factory (stateless
+// mode). The wrapper has already validated the scope and stored it on the
+// request context.
 func (m *mcpMount) serverForRequest(r *http.Request) *mcp.Server {
 	scope, _ := r.Context().Value(mcpScopeKey{}).(mcpScope)
+	valid, err := m.validAgents(r.Context())
+	if err != nil {
+		return nil
+	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "wackypub", Version: "0.1.0"}, nil)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "list_agents",
 		Description: "List the agents in this endpoint's path scope with their busy state (a live session-lock holder means a turn is in flight).",
 	}, m.listAgents(scope))
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "send_message",
+		Description: "Send a message to an agent and return at once with the current last seq and the message state (started or queued). The turn runs in the background. Then call read_session with after_seq set to the returned seq and wait_seconds set, repeatedly, until the reply appears.",
+	}, m.sendMessage(scope, valid))
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "read_session",
+		Description: "Read an agent's session turns: the delta after after_seq, or the last N turns with last_turns. With wait_seconds set (max 45), wait and return early when a new turn lands or the agent goes idle. Reports the agent's busy state and the state of messages sent through MCP. Responses are size-capped; page with next_after_seq.",
+	}, m.readSession(scope, valid))
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "cancel_turn",
+		Description: "Cancel the agent's in-flight turn.",
+	}, m.cancelTurn(scope, valid))
 	return server
 }
+
+// Shutdown drains the runner on SIGTERM: in-flight turns finish, queued
+// messages are dropped and logged, and waiting read_session calls return at
+// once. Called by tcp-serve alongside the other listeners' drains.
+func (m *mcpMount) Shutdown() { m.runner.Shutdown() }
 
 type listAgentsArgs struct{}
 
