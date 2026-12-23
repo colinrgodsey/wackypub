@@ -36,19 +36,38 @@ func mcpTestWorkspace(t *testing.T) string {
 	return ws
 }
 
-func mcpTestServer(t *testing.T, tokens []ServeToken) (*mcpMount, *httptest.Server, *bytes.Buffer) {
+// mcpLogBuffer is a goroutine-safe log sink: concurrent HTTP handlers audit
+// through mount.logf, and a plain bytes.Buffer races under -race.
+type mcpLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *mcpLogBuffer) logf(format string, args ...any) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	fmt.Fprintf(&b.buf, format+"\n", args...)
+}
+
+func (b *mcpLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func mcpTestServer(t *testing.T, tokens []ServeToken) (*mcpMount, *httptest.Server, *mcpLogBuffer) {
 	t.Helper()
 	sdk := adkAgent.NewSDK(mcpTestWorkspace(t))
 	holder := &tokensHolder{tk: tokens}
 	mount := newMCPMount(holder, sdk)
-	var logBuf bytes.Buffer
-	mount.logf = func(format string, args ...any) { fmt.Fprintf(&logBuf, format+"\n", args...) }
+	logBuf := &mcpLogBuffer{}
+	mount.logf = logBuf.logf
 	mux := http.NewServeMux()
 	mux.Handle(mcpPathPrefix, mount)
 	mux.HandleFunc("/other", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return mount, srv, &logBuf
+	return mount, srv, logBuf
 }
 
 func mcpRPC(t *testing.T, client *http.Client, url, token, method string, params any, id any) (int, http.Header, []byte) {
