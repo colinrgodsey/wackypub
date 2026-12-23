@@ -22,25 +22,44 @@ import (
 // call order. It stands in for the SDK turn so tests can drive the runner
 // without a model.
 type fakeGenerate struct {
-	mu      sync.Mutex
-	calls   []string
-	release chan struct{}
-	started chan string
-	onStart func(agentID, text string)
-	onEnd   func(agentID, text string)
+	mu          sync.Mutex
+	calls       []string
+	release     chan struct{}
+	lockRelease chan struct{}
+	started     chan string
+	onStart     func(agentID, text string)
+	onEnd       func(agentID, text string)
+	holdLock    bool  // block without landing, simulating waiting for the lock
+	failErr     error // return this error after landing
 }
 
 func newFakeGenerate() *fakeGenerate {
-	return &fakeGenerate{release: make(chan struct{}), started: make(chan string, 16)}
+	return &fakeGenerate{release: make(chan struct{}), lockRelease: make(chan struct{}), started: make(chan string, 16)}
 }
 
-func (f *fakeGenerate) generate(ctx context.Context, agentID, text string) error {
+func (f *fakeGenerate) generate(ctx context.Context, agentID, text string, onLanded func()) error {
 	f.mu.Lock()
 	f.calls = append(f.calls, text)
 	f.mu.Unlock()
 	f.started <- text
+	if f.holdLock {
+		// Waiting for the lock: no landed turn yet.
+		select {
+		case <-f.lockRelease:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	onLanded()
 	if f.onStart != nil {
 		f.onStart(agentID, text)
+	}
+	if f.failErr != nil {
+		// A failed turn releases the lock, like the real one.
+		if f.onEnd != nil {
+			f.onEnd(agentID, text)
+		}
+		return f.failErr
 	}
 	select {
 	case <-f.release:
@@ -218,6 +237,17 @@ func appendModelTurn(t *testing.T, ws, agentID, text string) {
 	}
 }
 
+func appendUserTurn(t *testing.T, ws, agentID, text string) {
+	t.Helper()
+	_, _, err := adkAgent.AppendSessionContentGetSeq(filepath.Join(ws, agentID), &genai.Content{
+		Role:  "user",
+		Parts: []*genai.Part{{Text: text}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func writeLock(t *testing.T, ws, agentID string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(ws, agentID, "session.lock"), []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600); err != nil {
@@ -241,8 +271,8 @@ func TestMCPSendDisconnectTurnStillFinishes(t *testing.T) {
 	transport := &http.Transport{DisableKeepAlives: true}
 	client := &http.Client{Transport: transport}
 	ack := sendMessage(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "text": "first"})
-	if ack.State != "started" {
-		t.Fatalf("expected started, got %s", ack.State)
+	if ack.State != "queued" {
+		t.Fatalf("expected queued ack, got %s", ack.State)
 	}
 	if got := <-fake.started; got != "first" {
 		t.Fatalf("fake started with %q", got)
@@ -265,8 +295,8 @@ func TestMCPSendOrder(t *testing.T) {
 	client := srv.Client()
 
 	first := sendMessage(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "text": "first"})
-	if first.State != "started" {
-		t.Fatalf("first: expected started, got %s", first.State)
+	if first.State != "queued" {
+		t.Fatalf("first: expected queued ack, got %s", first.State)
 	}
 	second := sendMessage(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "text": "second"})
 	if second.State != "queued" {
@@ -343,8 +373,8 @@ func TestMCPReadSessionCapAndPaging(t *testing.T) {
 	fake := newFakeGenerate()
 	_, srv, _, ws := mcpToolsServer(t, fake)
 	close(fake.release)
-	// A multi-megabyte session: four 800 KiB turns. Each turn truncates to
-	// 8 KiB, so the first page holds three and pages to the fourth.
+	// A multi-megabyte session: four 800 KiB turns. The newest turn is cut to
+	// the cap and paged within; earlier turns are reported as omitted.
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	for i := 1; i <= 4; i++ {
@@ -359,42 +389,68 @@ func TestMCPReadSessionCapAndPaging(t *testing.T) {
 
 	client := srv.Client()
 	out := readSessionTool(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo"})
-	if !out.Truncated || out.NextAfterSeq == 0 {
-		t.Fatalf("expected paging (truncated + next_after_seq), got %+v", out)
+	if len(out.Turns) != 1 || out.Turns[0].Seq != 4 {
+		t.Fatalf("no-arg read should return only the newest turn (seq 4), got %v", out.Turns)
 	}
-	if len(out.Turns) != 3 || out.NextAfterSeq != 3 {
-		t.Fatalf("first page should hold seqs 1-3 with next_after_seq 3, got %d turns next=%d", len(out.Turns), out.NextAfterSeq)
+	if out.Omitted != 3 {
+		t.Errorf("expected omitted=3, got %d", out.Omitted)
 	}
-	if !out.Turns[0].Truncated || out.Turns[0].FullBytes <= mcpTurnTextCap {
-		t.Errorf("big turn should be shortened with its full size, got %+v", out.Turns[0])
+	if out.Turns[0].Next == nil || out.Turns[0].Next.Seq != 4 || out.Turns[0].Next.Offset == 0 {
+		t.Fatalf("newest turn should carry Next for within-turn paging, got %+v", out.Turns[0].Next)
 	}
-	if len(out.Turns[0].ContentJSON) > mcpTurnTextCap {
-		t.Errorf("content_json not shortened: %d bytes", len(out.Turns[0].ContentJSON))
-	}
-	// The serialized turns payload stays under the hard cap.
 	payload, _ := json.Marshal(out.Turns)
 	if len(payload) > mcpReadSessionCap {
 		t.Errorf("turns payload %d bytes exceeds cap %d", len(payload), mcpReadSessionCap)
 	}
-	// Page forward from the cursor.
-	rest := readSessionTool(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "after_seq": out.NextAfterSeq})
-	if len(rest.Turns) != 1 || rest.Turns[0].Seq != 4 {
-		t.Fatalf("second page should hold seq 4 only, got %v", rest.Turns)
+
+	// Page within the turn until exhausted; concatenation equals the original.
+	var assembled strings.Builder
+	offset := 0
+	for {
+		page := readSessionTool(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "turn_seq": 4, "offset": offset})
+		if len(page.Turns) != 1 || page.Turns[0].Seq != 4 {
+			t.Fatalf("within-turn page should hold seq 4, got %v", page.Turns)
+		}
+		for _, p := range page.Turns[0].Parts {
+			if p.Type == "text" {
+				assembled.WriteString(p.Text)
+			}
+		}
+		if page.Turns[0].Next == nil {
+			break
+		}
+		offset = page.Turns[0].Next.Offset
 	}
-	if rest.Truncated {
-		t.Errorf("second page should not be truncated, got %+v", rest)
+	if assembled.String() != strings.Repeat("x", 800*1024) {
+		t.Errorf("paged text does not reassemble to the original (got %d bytes)", assembled.Len())
 	}
-	// last_turns bounds the count.
-	last := readSessionTool(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "last_turns": 1})
+
+	// last_turns=2: newest two considered, only the newest fits (cut).
+	last := readSessionTool(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "last_turns": 2})
 	if len(last.Turns) != 1 || last.Turns[0].Seq != 4 {
-		t.Errorf("last_turns=1 should return seq 4 only, got %v", last.Turns)
+		t.Errorf("last_turns=2 should keep only the newest turn (seq 4), got %v", last.Turns)
+	}
+	if last.Omitted != 1 {
+		t.Errorf("last_turns=2 should report omitted=1, got %d", last.Omitted)
+	}
+
+	// Forward paging: after_seq=1 returns turn 1, cut with Next.
+	fwd := readSessionTool(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "after_seq": 1})
+	if len(fwd.Turns) != 1 || fwd.Turns[0].Seq != 2 {
+		t.Errorf("after_seq=1 should return seq 2, got %v", fwd.Turns)
+	}
+	if fwd.Turns[0].Next == nil {
+		t.Errorf("forward page turn should carry Next, got %+v", fwd.Turns[0])
 	}
 }
 
 func TestMCPReadSessionWaitReturnsEarly(t *testing.T) {
 	fake := newFakeGenerate()
 	_, srv, _, ws := mcpToolsServer(t, fake)
-	fake.onStart = func(agentID, text string) { writeLock(t, ws, agentID) }
+	fake.onStart = func(agentID, text string) {
+		writeLock(t, ws, agentID)
+		appendUserTurn(t, ws, agentID, text)
+	}
 	fake.onEnd = func(agentID, text string) {
 		appendModelTurn(t, ws, agentID, "reply: "+text)
 		removeLock(t, ws, agentID)
@@ -480,4 +536,182 @@ func TestMCPShutdownDropsQueuedAndWakesWaiters(t *testing.T) {
 	}
 	// New sends are refused after shutdown.
 	callToolError(t, client, srv.URL, "_all_", "mcp-secret", "send_message", map[string]any{"agent": "dranbo", "text": "late"}, 3, "shutting down")
+}
+
+// The end of a reply over the cap is reachable by paging within the turn.
+func TestMCPWithinTurnPagingEndMarker(t *testing.T) {
+	fake := newFakeGenerate()
+	_, srv, _, ws := mcpToolsServer(t, fake)
+	close(fake.release)
+	full := strings.Repeat("a", 40000) + "END-MARKER"
+	line := map[string]any{"role": "model", "parts": []map[string]any{{"text": full}}, "seq": 1}
+	data, _ := json.Marshal(line)
+	if err := os.WriteFile(filepath.Join(ws, "dranbo", "session.jsonl"), append(data, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	client := srv.Client()
+	out := readSessionTool(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo"})
+	if len(out.Turns) != 1 || out.Turns[0].Next == nil {
+		t.Fatalf("expected one cut turn with Next, got %+v", out)
+	}
+	page := readSessionTool(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "turn_seq": 1, "offset": out.Turns[0].Next.Offset})
+	if len(page.Turns) != 1 || page.Turns[0].Next != nil {
+		t.Fatalf("final page should complete the turn, got %+v", page)
+	}
+	var tail string
+	for _, p := range page.Turns[0].Parts {
+		if p.Type == "text" {
+			tail = p.Text
+		}
+	}
+	if !strings.HasSuffix(tail, "END-MARKER") {
+		t.Errorf("final page should end with END-MARKER, got %q", tail)
+	}
+}
+
+func TestMCPNoArgReadReturnsNewest(t *testing.T) {
+	fake := newFakeGenerate()
+	_, srv, _, ws := mcpToolsServer(t, fake)
+	close(fake.release)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	for i := 1; i <= 5; i++ {
+		line := map[string]any{"role": "model", "parts": []map[string]any{{"text": fmt.Sprintf("turn-%d", i)}}, "seq": i}
+		if err := enc.Encode(line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ws, "dranbo", "session.jsonl"), buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	client := srv.Client()
+	out := readSessionTool(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo"})
+	if len(out.Turns) != 5 || out.Turns[len(out.Turns)-1].Seq != 5 {
+		t.Fatalf("no-arg read should return all five turns, newest last, got %v", out.Turns)
+	}
+	last := readSessionTool(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "last_turns": 2})
+	if len(last.Turns) != 2 || last.Turns[0].Seq != 4 || last.Turns[1].Seq != 5 {
+		t.Errorf("last_turns=2 should return seqs 4 and 5, got %v", last.Turns)
+	}
+}
+
+// Cancel must not kill a message still waiting for the lock: with no landed
+// turn, cancel_turn reports target none and the waiting message survives.
+func TestMCPCancelWhileLockHeld(t *testing.T) {
+	fake := newFakeGenerate()
+	mount, srv, _, _ := mcpToolsServer(t, fake)
+	client := srv.Client()
+
+	first := sendMessage(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "text": "first"})
+	<-fake.started // landed, running
+	close(fake.release)
+	waitForState(t, mount, "dranbo", first.ID, mcpStateFinished, 5*time.Second)
+
+	fake.holdLock = true
+	second := sendMessage(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "text": "second"})
+	<-fake.started // worker picked it up, waiting for the lock (no landed turn)
+
+	text := callToolResult(t, func() []byte {
+		status, body := callTool(t, client, srv.URL, "_all_", "mcp-secret", "cancel_turn", map[string]any{"agent": "dranbo"}, 5)
+		if status != http.StatusOK {
+			t.Fatalf("cancel_turn: status %d body %s", status, body)
+		}
+		return body
+	}())
+	var res struct {
+		Agent    string `json:"agent"`
+		Canceled bool   `json:"canceled"`
+		Target   string `json:"target"`
+	}
+	if err := json.Unmarshal([]byte(text), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Canceled || res.Target != "none" {
+		t.Errorf("cancel while lock-held should report canceled=false target=none, got %s", text)
+	}
+	if got := messageState(t, mount, "dranbo", second.ID); got != mcpStateQueued {
+		t.Errorf("waiting message should still be queued, got %s", got)
+	}
+	close(fake.lockRelease) // lands, then release is already closed
+	waitForState(t, mount, "dranbo", second.ID, mcpStateFinished, 5*time.Second)
+}
+
+// A waiting reader on a large, unchanged session must not re-parse it: the
+// wait stats the file and skips ReadSession while nothing changes.
+func TestMCPWaitDoesNotReparseUnchangedSession(t *testing.T) {
+	fake := newFakeGenerate()
+	mount, srv, _, ws := mcpToolsServer(t, fake)
+	// A large session file (3 x 200 KiB turns).
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	for i := 1; i <= 3; i++ {
+		line := map[string]any{"role": "model", "parts": []map[string]any{{"text": strings.Repeat("y", 200*1024)}}, "seq": i}
+		if err := enc.Encode(line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ws, "dranbo", "session.jsonl"), buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeLock(t, ws, "dranbo") // agent stays busy; nothing ever lands
+	client := srv.Client()
+	start := time.Now()
+	out := readSessionTool(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "after_seq": 3, "wait_seconds": 1})
+	elapsed := time.Since(start)
+	if mount.waitReadCount() != 0 {
+		t.Errorf("wait re-parsed the unchanged session %d times", mount.waitReadCount())
+	}
+	if elapsed < 900*time.Millisecond {
+		t.Errorf("wait returned after %v, expected to run the deadline", elapsed)
+	}
+	if !out.Busy {
+		t.Errorf("agent should still be busy, got %+v", out)
+	}
+}
+
+// A message that has already failed ends the wait at once.
+func TestMCPFailedMessageEndsWait(t *testing.T) {
+	fake := newFakeGenerate()
+	fake.failErr = fmt.Errorf("model exploded")
+	_, srv, _, ws := mcpToolsServer(t, fake)
+	fake.onEnd = func(agentID, text string) { removeLock(t, ws, agentID) }
+	client := srv.Client()
+	ack := sendMessage(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "text": "boom"})
+	start := time.Now()
+	out := readSessionTool(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "after_seq": ack.Seq, "wait_seconds": 30})
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("wait ran %v after the message failed, expected early return", elapsed)
+	}
+	found := false
+	for _, m := range out.Messages {
+		if m.ID == ack.ID && m.State == "failed" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("expected the failed message in the response, got %+v", out.Messages)
+	}
+}
+
+// A newline-heavy turn must still be cut into the cap: JSON escaping
+// inflates the cut, so fitTurns shrinks it until it marshals under the cap.
+func TestFitTurnsNewlineHeavy(t *testing.T) {
+	turns := []readSessionTurn{
+		{Seq: 3, Role: "user", Parts: []readSessionPart{{Type: "text", Text: "LONG please"}}},
+		{Seq: 4, Role: "model", Parts: []readSessionPart{{Type: "text", Text: strings.Repeat("long-reply-line\n", 3200) + "END-MARKER"}}},
+	}
+	kept, truncated, next, _ := fitTurns(turns, false)
+	if len(kept) != 2 || kept[1].Seq != 4 {
+		t.Fatalf("expected both turns kept, got %d", len(kept))
+	}
+	if !truncated || kept[1].Next == nil || kept[1].Next.Seq != 4 {
+		t.Fatalf("second turn should be cut with Next, got %+v", kept[1])
+	}
+	if next != 4 {
+		t.Errorf("expected next_after_seq 4, got %d", next)
+	}
+	payload, _ := json.Marshal(kept)
+	if len(payload) > mcpReadSessionCap {
+		t.Errorf("kept payload %d bytes exceeds cap %d", len(payload), mcpReadSessionCap)
+	}
 }

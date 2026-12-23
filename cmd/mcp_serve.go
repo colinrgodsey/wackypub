@@ -48,6 +48,9 @@ type mcpMount struct {
 
 	cursorMu sync.Mutex
 	cursors  map[string]int64 // last seq seen per agent, for delta reads
+
+	waitMu    sync.Mutex
+	waitReads int // ReadSession calls made by waitForChange (test observability)
 }
 
 func newMCPMount(holder *tokensHolder, sdk *adkAgent.AgentSDK) *mcpMount {
@@ -187,11 +190,11 @@ func (m *mcpMount) serverForRequest(r *http.Request) *mcp.Server {
 	}, m.listAgents(scope))
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "send_message",
-		Description: "Send a message to an agent and return at once with the current last seq and the message state (started or queued). The turn runs in the background. Then call read_session with after_seq set to the returned seq and wait_seconds set, repeatedly, until the reply appears.",
+		Description: "Send a message to an agent and return at once with the current last seq and the message state (queued; it becomes started once the turn lands). The turn runs in the background. Then call read_session with after_seq set to the returned seq and wait_seconds set, repeatedly, until the reply appears.",
 	}, m.sendMessage(scope, valid))
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "read_session",
-		Description: "Read an agent's session turns: the delta after after_seq, or the last N turns with last_turns. With wait_seconds set (max 45), wait and return early when a new turn lands or the agent goes idle. Reports the agent's busy state and the state of messages sent through MCP. Responses are size-capped; page with next_after_seq.",
+		Description: "Read an agent's session turns as readable parts. With no arguments, return the most recent turns that fit (omitted reports how many earlier turns were left out); last_turns bounds the count; after_seq pages forward via next_after_seq; turn_seq plus offset pages within one turn's text (next). With wait_seconds set (max 45), wait with until=idle (default: the agent is idle and the sent message has finished or failed) or until=turn (a new turn lands). Reports the agent's busy state and the state of messages sent through MCP.",
 	}, m.readSession(scope, valid))
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "cancel_turn",

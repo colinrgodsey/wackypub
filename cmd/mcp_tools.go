@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	adkAgent "github.com/colinrgodsey/wackypub/pkg/agent"
 	agentv1 "github.com/colinrgodsey/wackypub/pkg/agent/v1"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"google.golang.org/genai"
 )
 
 // Read caps for read_session: the turn payload is hard-capped at 32 KiB and
@@ -103,13 +107,36 @@ func (m *mcpMount) isBusy(ctx context.Context, agentID string) bool {
 	return false
 }
 
-// waitForChange polls until a turn lands beyond afterSeq, the agent goes
-// idle (a busy to idle transition), the deadline passes, or shutdown wakes
-// the wait. It reports whether a change was seen and whether shutdown
-// interrupted the wait.
-func (m *mcpMount) waitForChange(ctx context.Context, agentID string, afterSeq int64, maxWait time.Duration) (changed, interrupted bool) {
+// waitForChange polls until the wait condition is met, the deadline passes,
+// or shutdown wakes it. until == "turn": a new turn beyond afterSeq.
+// until == "idle" (default): the agent is idle and every MCP-sent message
+// with ack seq <= afterSeq has finished or failed. The session file is
+// stat-checked before parsing, so a quiet session is never re-parsed; the
+// lock scan runs every fifth tick instead of every tick.
+// waitForChange polls until the wait condition is met, the deadline passes,
+// or shutdown wakes it. until == "turn": a new turn beyond afterSeq.
+// until == "idle" (default): the agent is idle and every MCP-sent message
+// with ack seq <= afterSeq has finished or failed. The session file is
+// stat-checked before parsing, so a quiet session is never re-parsed; the
+// lock scan runs every fifth tick instead of every tick.
+// waitForChange polls until the wait condition is met, the deadline passes,
+// or shutdown wakes it. until == "turn": a new turn beyond afterSeq.
+// until == "idle" (default): the agent is idle and every MCP-sent message
+// with ack seq <= afterSeq has finished or failed. The session file is
+// stat-checked before parsing, so a quiet session is never re-parsed; the
+// lock scan runs every fifth tick instead of every tick.
+// waitForChange polls until the wait condition is met, the deadline passes,
+// or shutdown wakes it. until == "turn": a new turn beyond afterSeq.
+// until == "idle" (default): the agent is idle and every MCP-sent message
+// with ack seq <= afterSeq has finished or failed. The session file is
+// stat-checked before parsing, so a quiet session is never re-parsed; the
+// lock scan runs every fifth tick instead of every tick.
+func (m *mcpMount) waitForChange(ctx context.Context, agentID string, afterSeq int64, maxWait time.Duration, until string) (changed, interrupted bool) {
 	deadline := time.Now().Add(maxWait)
-	wasBusy := m.isBusy(ctx, agentID)
+	sessionPath := filepath.Join(m.sdk.WorkspaceDir, agentID, adkAgent.SessionFileName)
+	baseSize, baseMod := statSession(sessionPath)
+	ticks := 0
+	stable := 0
 	ticker := time.NewTicker(mcpPollInterval)
 	defer ticker.Stop()
 	for {
@@ -120,16 +147,62 @@ func (m *mcpMount) waitForChange(ctx context.Context, agentID string, afterSeq i
 			return false, true
 		case <-ticker.C:
 		}
-		if res, err := m.sdk.ReadSession(ctx, &agentv1.ReadSessionRequest{AgentId: agentID, AfterSeq: afterSeq}); err == nil && len(res.Turns) > 0 {
-			return true, false
+		ticks++
+		size, mod := statSession(sessionPath)
+		changed := size != baseSize || !mod.Equal(baseMod)
+		if changed {
+			baseSize, baseMod = size, mod
+			stable = 0
+			if until == "turn" {
+				m.noteWaitRead()
+				if res, err := m.sdk.ReadSession(ctx, &agentv1.ReadSessionRequest{AgentId: agentID, AfterSeq: afterSeq}); err == nil && len(res.Turns) > 0 {
+					return true, false
+				}
+			}
 		}
-		if wasBusy && !m.isBusy(ctx, agentID) {
-			return true, false
+		if until == "idle" && ticks%5 == 0 {
+			busy := m.isBusy(ctx, agentID)
+			settled := m.runner.settled(agentID, afterSeq)
+			if !busy && settled {
+				stable++
+				if stable >= 2 {
+					if res, err := m.sdk.ReadSession(ctx, &agentv1.ReadSessionRequest{AgentId: agentID, AfterSeq: afterSeq}); err == nil {
+						latest, ok := m.runner.latestState(agentID, afterSeq)
+						if len(res.Turns) >= 2 || (ok && latest == mcpStateFailed) {
+							return true, false
+						}
+					}
+					stable = 0
+				}
+			} else {
+				stable = 0
+			}
 		}
 		if time.Now().After(deadline) {
 			return false, false
 		}
 	}
+}
+
+func statSession(path string) (int64, time.Time) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return -1, time.Time{}
+	}
+	return fi.Size(), fi.ModTime()
+}
+
+func (m *mcpMount) noteWaitRead() {
+	m.waitMu.Lock()
+	m.waitReads++
+	m.waitMu.Unlock()
+}
+
+// waitReadCount reports how many ReadSession calls waitForChange has made.
+func (m *mcpMount) waitReadCount() int {
+	m.waitMu.Lock()
+	defer m.waitMu.Unlock()
+	return m.waitReads
 }
 
 type sendMessageArgs struct {
@@ -150,12 +223,14 @@ func (m *mcpMount) sendMessage(scope mcpScope, valid []string) func(context.Cont
 		if err != nil {
 			return nil, nil, err
 		}
-		msg, state, err := m.runner.enqueue(agentID, args.Text, seq)
+		msg, err := m.runner.enqueue(agentID, args.Text, seq)
 		if err != nil {
 			return nil, nil, err
 		}
+		// The ack state is always queued: the turn cannot have landed yet.
+		// It becomes started in read_session's message states once it lands.
 		body, err := json.Marshal(map[string]any{
-			"agent": agentID, "id": msg.id, "seq": msg.seq, "state": string(state),
+			"agent": agentID, "id": msg.id, "seq": msg.seq, "state": string(mcpStateQueued),
 		})
 		if err != nil {
 			return nil, nil, err
@@ -169,14 +244,33 @@ type readSessionArgs struct {
 	AfterSeq    int64   `json:"after_seq,omitempty"`
 	LastTurns   int     `json:"last_turns,omitempty"`
 	WaitSeconds int     `json:"wait_seconds,omitempty"`
+	Until       string  `json:"until,omitempty"`    // "idle" (default) or "turn"
+	TurnSeq     int64   `json:"turn_seq,omitempty"` // fetch one turn, paging within it
+	Offset      int     `json:"offset,omitempty"`   // byte offset into that turn's text
+}
+
+// readSessionPart is one readable piece of a turn. Text parts are plain
+// text; tool calls carry their name and shortened arguments; tool results
+// are shortened with their full size noted.
+type readSessionPart struct {
+	Type      string `json:"type"` // text | thought | tool_call | tool_result | media | other
+	Text      string `json:"text,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Args      string `json:"args,omitempty"`
+	FullBytes int    `json:"full_bytes,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+type readSessionNext struct {
+	Seq    int64 `json:"seq"`
+	Offset int   `json:"offset"` // byte offset into the turn's concatenated text
 }
 
 type readSessionTurn struct {
-	Seq         int64  `json:"seq"`
-	Role        string `json:"role"`
-	ContentJSON string `json:"content_json"`
-	Truncated   bool   `json:"truncated,omitempty"`
-	FullBytes   int    `json:"full_bytes,omitempty"`
+	Seq   int64             `json:"seq"`
+	Role  string            `json:"role"`
+	Parts []readSessionPart `json:"parts"`
+	Next  *readSessionNext  `json:"next,omitempty"`
 }
 
 type readSessionMessage struct {
@@ -192,41 +286,170 @@ type readSessionResult struct {
 	Busy         bool                 `json:"busy"`
 	Truncated    bool                 `json:"truncated,omitempty"`
 	NextAfterSeq int64                `json:"next_after_seq,omitempty"`
+	Omitted      int                  `json:"omitted,omitempty"`
 	Interrupted  bool                 `json:"interrupted,omitempty"`
 	Messages     []readSessionMessage `json:"messages,omitempty"`
 }
 
-func truncateTurnContent(t *agentv1.SessionTurn) readSessionTurn {
-	out := readSessionTurn{Seq: t.GetSeq(), Role: t.GetRole(), ContentJSON: t.GetContentJson()}
-	if len(out.ContentJSON) > mcpTurnTextCap {
-		out.FullBytes = len(out.ContentJSON)
-		cut := mcpTurnTextCap
-		for cut > 0 && !utf8.ValidString(out.ContentJSON[:cut]) {
-			cut--
+const (
+	mcpToolArgCap    = 1024
+	mcpToolResultCap = 4096
+)
+
+func shortenJSON(v any, cap int) (string, bool, int) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", false, 0
+	}
+	if len(b) <= cap {
+		return string(b), false, len(b)
+	}
+	cut := cap
+	for cut > 0 && !utf8.ValidString(string(b[:cut])) {
+		cut--
+	}
+	return string(b[:cut]), true, len(b)
+}
+
+// renderTurn converts a persisted turn into readable parts. Unparseable
+// content_json is surfaced as raw text rather than dropped.
+func renderTurn(t *agentv1.SessionTurn) readSessionTurn {
+	out := readSessionTurn{Seq: t.GetSeq(), Role: t.GetRole(), Parts: []readSessionPart{}}
+	var content genai.Content
+	if err := json.Unmarshal([]byte(t.GetContentJson()), &content); err != nil {
+		if t.GetContentJson() != "" {
+			out.Parts = append(out.Parts, readSessionPart{Type: "text", Text: t.GetContentJson()})
 		}
-		out.ContentJSON = out.ContentJSON[:cut]
-		out.Truncated = true
+		return out
+	}
+	for _, p := range content.Parts {
+		switch {
+		case p.Text != "":
+			typ := "text"
+			if p.Thought {
+				typ = "thought"
+			}
+			out.Parts = append(out.Parts, readSessionPart{Type: typ, Text: p.Text})
+		case p.FunctionCall != nil:
+			args, trunc, full := shortenJSON(p.FunctionCall.Args, mcpToolArgCap)
+			out.Parts = append(out.Parts, readSessionPart{Type: "tool_call", Name: p.FunctionCall.Name, Args: args, FullBytes: full, Truncated: trunc})
+		case p.FunctionResponse != nil:
+			body, trunc, full := shortenJSON(p.FunctionResponse.Response, mcpToolResultCap)
+			out.Parts = append(out.Parts, readSessionPart{Type: "tool_result", Name: p.FunctionResponse.Name, Text: body, FullBytes: full, Truncated: trunc})
+		case p.InlineData != nil:
+			out.Parts = append(out.Parts, readSessionPart{Type: "media", Name: p.InlineData.MIMEType})
+		case p.ExecutableCode != nil || p.CodeExecutionResult != nil:
+			out.Parts = append(out.Parts, readSessionPart{Type: "other"})
+		}
 	}
 	return out
 }
 
-// capReadSessionTurns keeps the leading turns that fit the byte cap and
-// reports the last kept seq as the paging cursor.
-func capReadSessionTurns(turns []readSessionTurn) (kept []readSessionTurn, truncated bool, nextAfterSeq int64) {
-	kept = make([]readSessionTurn, 0, len(turns))
+// turnText concatenates a rendered turn's text parts in order.
+func turnText(turn readSessionTurn) string {
+	var sb strings.Builder
+	for _, p := range turn.Parts {
+		if p.Type == "text" || p.Type == "thought" {
+			if sb.Len() > 0 {
+				sb.WriteString("\n")
+			}
+			sb.WriteString(p.Text)
+		}
+	}
+	return sb.String()
+}
+
+// cutTurnText replaces a turn's text parts with a single text part holding
+// text[:budget] and points Next at the remainder, if any.
+func cutTurnText(turn readSessionTurn, budget int) readSessionTurn {
+	text := turnText(turn)
+	if budget >= len(text) {
+		return turn
+	}
+	if budget < 0 {
+		budget = 0
+	}
+	for budget > 0 && !utf8.ValidString(text[:budget]) {
+		budget--
+	}
+	var parts []readSessionPart
+	for _, p := range turn.Parts {
+		if p.Type != "text" && p.Type != "thought" {
+			parts = append(parts, p)
+		}
+	}
+	parts = append(parts, readSessionPart{Type: "text", Text: text[:budget]})
+	out := turn
+	out.Parts = parts
+	if budget < len(text) {
+		out.Next = &readSessionNext{Seq: turn.Seq, Offset: budget}
+	}
+	return out
+}
+
+// fitTurns applies the byte cap. Forward (after_seq > 0) keeps leading
+// turns and pages via next_after_seq; newest-first keeps the newest turns
+// that fit and reports how many older ones were left out. A turn whose text
+// alone overflows is included with its text cut and Next set.
+func fitTurns(turns []readSessionTurn, newestFirst bool) (kept []readSessionTurn, truncated bool, nextAfterSeq int64, omitted int) {
+	order := make([]int, len(turns))
+	for i := range turns {
+		order[i] = i
+	}
+	if newestFirst {
+		slices.Reverse(order)
+	}
 	total := 0
-	for _, t := range turns {
+	var firstKept int = -1
+	for _, idx := range order {
+		t := turns[idx]
 		b, err := json.Marshal(t)
 		if err != nil {
 			continue
 		}
-		if len(kept) > 0 && total+len(b)+2 > mcpReadSessionCap {
-			return kept, true, kept[len(kept)-1].Seq
+		if total+len(b)+2 <= mcpReadSessionCap {
+			kept = append(kept, t)
+			total += len(b) + 2
+			if firstKept == -1 {
+				firstKept = idx
+			}
+			continue
 		}
-		kept = append(kept, t)
-		total += len(b) + 2
+		// Overflow: cut this turn's text until it marshals under the cap.
+		// JSON escaping can inflate the cut, so shrink until it fits.
+		for budget := mcpReadSessionCap - total - 512; budget >= 256; budget -= budget / 4 {
+			cut := cutTurnText(t, budget)
+			if cb, err := json.Marshal(cut); err == nil && total+len(cb)+2 <= mcpReadSessionCap {
+				kept = append(kept, cut)
+				if firstKept == -1 {
+					firstKept = idx
+				}
+				truncated = true
+				if !newestFirst {
+					nextAfterSeq = cut.Seq
+				}
+				break
+			}
+		}
+		break
 	}
-	return kept, false, 0
+	if newestFirst {
+		if firstKept == -1 {
+			omitted = len(turns)
+		} else {
+			omitted = firstKept
+		}
+		// Restore chronological order.
+		slices.SortFunc(kept, func(a, b readSessionTurn) int { return int(a.Seq - b.Seq) })
+		return kept, truncated, 0, omitted
+	}
+	if len(kept) < len(turns) {
+		truncated = true
+		if nextAfterSeq == 0 && len(kept) > 0 {
+			nextAfterSeq = kept[len(kept)-1].Seq
+		}
+	}
+	return kept, truncated, nextAfterSeq, 0
 }
 
 func (m *mcpMount) readSession(scope mcpScope, valid []string) func(context.Context, *mcp.CallToolRequest, readSessionArgs) (*mcp.CallToolResult, any, error) {
@@ -235,13 +458,37 @@ func (m *mcpMount) readSession(scope mcpScope, valid []string) func(context.Cont
 		if err != nil {
 			return nil, nil, err
 		}
-		if args.LastTurns < 0 || args.WaitSeconds < 0 {
-			return nil, nil, fmt.Errorf("last_turns and wait_seconds must be >= 0")
+		if args.LastTurns < 0 || args.WaitSeconds < 0 || args.Offset < 0 {
+			return nil, nil, fmt.Errorf("last_turns, wait_seconds, and offset must be >= 0")
+		}
+		switch args.Until {
+		case "", "idle", "turn":
+		default:
+			return nil, nil, fmt.Errorf("until must be \"idle\" or \"turn\"")
 		}
 		interrupted := false
 		if args.WaitSeconds > 0 {
 			wait := time.Duration(min(args.WaitSeconds, mcpMaxWaitSeconds)) * time.Second
-			_, interrupted = m.waitForChange(ctx, agentID, args.AfterSeq, wait)
+			until := args.Until
+			if until == "" {
+				until = "idle"
+			}
+			_, interrupted = m.waitForChange(ctx, agentID, args.AfterSeq, wait, until)
+		}
+		if args.TurnSeq != 0 {
+			turn, err := m.readTurnFromOffset(ctx, agentID, args.TurnSeq, args.Offset)
+			if err != nil {
+				return nil, nil, err
+			}
+			out := readSessionResult{Agent: agentID, Turns: []readSessionTurn{turn}, Busy: m.isBusy(ctx, agentID), Interrupted: interrupted}
+			for _, msg := range m.runner.messages(agentID) {
+				out.Messages = append(out.Messages, readSessionMessage{ID: msg.id, Seq: msg.seq, State: string(msg.state), Error: msg.err})
+			}
+			body, err := json.Marshal(out)
+			if err != nil {
+				return nil, nil, err
+			}
+			return textResult(string(body)), nil, nil
 		}
 		res, err := m.sdk.ReadSession(ctx, &agentv1.ReadSessionRequest{AgentId: agentID, AfterSeq: args.AfterSeq})
 		if err != nil {
@@ -256,12 +503,12 @@ func (m *mcpMount) readSession(scope mcpScope, valid []string) func(context.Cont
 		}
 		converted := make([]readSessionTurn, 0, len(turns))
 		for _, t := range turns {
-			converted = append(converted, truncateTurnContent(t))
+			converted = append(converted, renderTurn(t))
 		}
-		kept, truncated, nextAfterSeq := capReadSessionTurns(converted)
+		kept, truncated, nextAfterSeq, omitted := fitTurns(converted, args.AfterSeq == 0)
 		out := readSessionResult{
 			Agent: agentID, Turns: kept, Busy: m.isBusy(ctx, agentID),
-			Truncated: truncated, NextAfterSeq: nextAfterSeq, Interrupted: interrupted,
+			Truncated: truncated, NextAfterSeq: nextAfterSeq, Omitted: omitted, Interrupted: interrupted,
 		}
 		for _, msg := range m.runner.messages(agentID) {
 			out.Messages = append(out.Messages, readSessionMessage{ID: msg.id, Seq: msg.seq, State: string(msg.state), Error: msg.err})
@@ -272,6 +519,47 @@ func (m *mcpMount) readSession(scope mcpScope, valid []string) func(context.Cont
 		}
 		return textResult(string(body)), nil, nil
 	}
+}
+
+// readTurnFromOffset returns one turn, paging within its text. Non-text
+// parts are included only at offset 0.
+func (m *mcpMount) readTurnFromOffset(ctx context.Context, agentID string, seq int64, offset int) (readSessionTurn, error) {
+	res, err := m.sdk.ReadSession(ctx, &agentv1.ReadSessionRequest{AgentId: agentID, AfterSeq: seq - 1})
+	if err != nil {
+		return readSessionTurn{}, err
+	}
+	for _, t := range res.Turns {
+		if t.GetSeq() != seq {
+			continue
+		}
+		rendered := renderTurn(t)
+		text := turnText(rendered)
+		if offset > len(text) {
+			offset = len(text)
+		}
+		chunk := text[offset:]
+		if len(chunk) > mcpReadSessionCap {
+			cut := mcpReadSessionCap
+			for cut > 0 && !utf8.ValidString(chunk[:cut]) {
+				cut--
+			}
+			chunk = chunk[:cut]
+		}
+		out := readSessionTurn{Seq: seq, Role: rendered.Role, Parts: []readSessionPart{}}
+		if offset == 0 {
+			for _, p := range rendered.Parts {
+				if p.Type != "text" && p.Type != "thought" {
+					out.Parts = append(out.Parts, p)
+				}
+			}
+		}
+		out.Parts = append(out.Parts, readSessionPart{Type: "text", Text: chunk})
+		if offset+len(chunk) < len(text) {
+			out.Next = &readSessionNext{Seq: seq, Offset: offset + len(chunk)}
+		}
+		return out, nil
+	}
+	return readSessionTurn{}, fmt.Errorf("turn %d not found for agent %q", seq, agentID)
 }
 
 type cancelTurnArgs struct {
@@ -286,10 +574,20 @@ func (m *mcpMount) cancelTurn(scope mcpScope, valid []string) func(context.Conte
 		}
 		hadRunner := m.runner.cancelCurrent(agentID)
 		_, sdkErr := m.sdk.CancelTurn(ctx, &agentv1.CancelTurnRequest{AgentId: agentID})
-		if sdkErr != nil && !hadRunner {
-			return nil, nil, sdkErr
+		res := map[string]any{"agent": agentID}
+		switch {
+		case hadRunner:
+			res["canceled"] = true
+			res["target"] = "runner"
+		case sdkErr == nil:
+			res["canceled"] = true
+			res["target"] = "sdk"
+		default:
+			res["canceled"] = false
+			res["target"] = "none"
+			res["note"] = "no in-flight turn found in this process; the running turn may belong to another process"
 		}
-		body, err := json.Marshal(map[string]any{"agent": agentID, "canceled": hadRunner || sdkErr == nil})
+		body, err := json.Marshal(res)
 		if err != nil {
 			return nil, nil, err
 		}
