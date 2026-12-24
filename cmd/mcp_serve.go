@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -19,6 +20,14 @@ const (
 type mcpAudit struct {
 	firstArg string
 }
+
+type mcpScope struct {
+	all    bool
+	agents []string
+	key    string
+}
+
+type mcpScopeKey struct{}
 
 type mcpAuditKey struct{}
 
@@ -50,16 +59,17 @@ func (m *mcpMount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	path := r.URL.Path
-	if path != mcpExactPath && path != mcpPathPrefix && path != mcpPathPrefix+"_all_" {
+	scope, err := mcpParseScope(r.URL.Path)
+	if err != nil {
 		m.audit(r, http.StatusNotFound, nil)
-		http.Error(w, "scoped MCP paths are not supported: the agent is part of the command", http.StatusNotFound)
+		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
 
 	audit := &mcpAudit{}
 	sw := &mcpStatusWriter{ResponseWriter: w}
 	ctx := context.WithValue(r.Context(), mcpAuditKey{}, audit)
+	ctx = context.WithValue(ctx, mcpScopeKey{}, scope)
 	m.inner.ServeHTTP(sw, r.WithContext(ctx))
 	m.audit(r, sw.statusCode(), audit)
 }
@@ -117,12 +127,50 @@ func (m *mcpMount) audit(r *http.Request, status int, audit *mcpAudit) {
 }
 
 func (m *mcpMount) serverForRequest(r *http.Request) *mcp.Server {
+	scope, _ := r.Context().Value(mcpScopeKey{}).(mcpScope)
+	description := "Run the wackypub CLI in the served workspace. args is an array of CLI arguments; optional stdin or stdin_base64 supplies input. wait_seconds bounds only how long this call waits. A running command returns a run id that can be polled with run."
+	if !scope.all {
+		description = mcpScopeDescription(scope)
+	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "wackypub", Version: "0.1.0"}, nil)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "wackypub",
-		Description: "Run the wackypub CLI in the served workspace. args is an array of CLI arguments; optional stdin or stdin_base64 supplies input. wait_seconds bounds only how long this call waits. A running command returns a run id that can be polled with run.",
+		Description: description,
 	}, m.wackypub)
 	return server
+}
+
+func mcpParseScope(path string) (mcpScope, error) {
+	if path == mcpExactPath || path == mcpPathPrefix || path == mcpPathPrefix+"_all_" {
+		return mcpScope{all: true, key: "*"}, nil
+	}
+	rest := strings.TrimPrefix(path, mcpPathPrefix)
+	if rest == path || rest == "" || strings.Contains(rest, "_all_") {
+		return mcpScope{}, fmt.Errorf("malformed MCP address %q", path)
+	}
+	var agents []string
+	seen := map[string]bool{}
+	for _, name := range strings.Split(rest, ",") {
+		if name == "" || !mcpValidAgentName(name) {
+			return mcpScope{}, fmt.Errorf("malformed MCP address %q", path)
+		}
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		agents = append(agents, name)
+	}
+	slices.Sort(agents)
+	return mcpScope{agents: agents, key: strings.Join(agents, ",")}, nil
+}
+
+func mcpValidAgentName(name string) bool {
+	for _, r := range name {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' && r != '-' {
+			return false
+		}
+	}
+	return name != ""
 }
 
 func (m *mcpMount) Shutdown() { m.runner.Shutdown() }

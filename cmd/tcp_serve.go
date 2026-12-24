@@ -197,12 +197,13 @@ processes never inherit it. For remote access prefer an SSH tunnel (ssh -L)
 so the bearer token stays a fallback, not the perimeter.
 
 MCP: --mcp mounts an MCP streamable-HTTP endpoint at /mcp/<scope> on the
---ws-listen listener (requires --ws-listen; off by default). The URL path scope
-decides which agents the tools see: /mcp/_all_ is every agent, /mcp/<id> is one,
-/mcp/<a>,<b> is several. Auth uses only the 'mcp' line of the token file;
-without it every /mcp request is refused while the other faces keep serving.
-No protocol methods are added - MCP is another way to serve the same
-AgentService.\n
+--ws-listen listener (requires --ws-listen; off by default). /mcp and /mcp/_all_
+run the whole CLI. /mcp/<id> and /mcp/<a>,<b> limit the single wackypub tool to
+everyday commands for the named agents. This is a mistake guard, not a security
+boundary: the same token opens /mcp/_all_, and a scoped agent can still message
+others. Auth uses only the 'mcp' line of the token file; without it every /mcp
+request is refused while the other faces keep serving. No protocol methods are
+added - MCP is another way to serve the same AgentService.\n
 TLS: provide --tls-cert and --tls-key (a real cert pair) for an encrypted
 listener, or --tls-self-signed to generate an ECDSA P-256 certificate at
 startup (SANs bound to the listen address; the sha256 fingerprint is logged
