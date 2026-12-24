@@ -937,6 +937,16 @@ func (s *AgentSDK) generateTurnImplWorkspace(ctx context.Context, workspaceDir, 
 	return strings.Join(chunks, "\n\n"), nil
 }
 
+// turnLandedCallbackKey carries an optional Go-only callback fired after the user turn is appended under the session lock.
+// It lets in-process callers observe the exact append instead of inferring it from later session changes.
+type turnLandedCallbackKey struct{}
+
+// WithTurnLandedCallback attaches fn to an in-process AddAndGenerateTurnStream call.
+// The callback fires once, immediately after this call appends its own user turn.
+func WithTurnLandedCallback(ctx context.Context, fn func()) context.Context {
+	return context.WithValue(ctx, turnLandedCallbackKey{}, fn)
+}
+
 // addAndGenerateTurnStreamImpl atomically appends a user message and yields assistant
 // response chunks as they arrive under a single lock. Hook warnings are surfaced via the
 // optional onWarning callback(s) rather than emitted into the text stream.
@@ -1044,6 +1054,10 @@ func (s *AgentSDK) addAndGenerateTurnStreamImplWorkspace(ctx context.Context, wo
 		if err := AppendSessionTurn(agentDir, "user", finalMsg); err != nil {
 			yield("", fmt.Errorf("failed to append user turn: %w", err))
 			return
+		}
+
+		if fn, ok := ctx.Value(turnLandedCallbackKey{}).(func()); ok && fn != nil {
+			fn()
 		}
 
 		// 2. Load Folder Agent & Stream Assistant Turn, walking the runtime fallback chain.

@@ -265,6 +265,7 @@ apply to --listen only.`,
 		// Same service and checks on both listeners; only the TCP one does TLS itself.
 		var wsServer *grpc.Server
 		var wsLis *wsListener
+		var mcpH *mcpMount
 		if wsListenAddr != "" {
 			rpcFn := func(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops string, token string) {
 				mu := &sync.Mutex{}
@@ -299,7 +300,8 @@ apply to --listen only.`,
 			}
 			defer wsLis.Close()
 			if mcpServe {
-				wsLis.mount(mcpPathPrefix, newMCPMount(holder, sdk))
+				mcpH = newMCPMount(holder, sdk)
+				wsLis.mount(mcpPathPrefix, mcpH)
 			}
 			wsServer = grpc.NewServer(serverOpts...)
 		}
@@ -355,6 +357,10 @@ apply to --listen only.`,
 			// Both at once: a client that is slow to finish on one listener must not delay
 			// the goodbye to the clients of the other.
 			var drain sync.WaitGroup
+			if mcpH != nil {
+				drain.Add(1)
+				go func() { defer drain.Done(); mcpH.Shutdown() }()
+			}
 			if wsServer != nil {
 				// Shutdown first: GracefulStop closes wsLis, and Close would cut the HTTPS
 				// requests that Shutdown is waiting for. Upgraded WebSockets are not HTTP
