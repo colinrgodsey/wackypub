@@ -412,8 +412,8 @@ func DeleteScratchpad(agentDir string, id string) error {
 // when runtime.json contextWindow is unset or <= 0.
 const MaxScratchpadReadSizeBytes = 200 * 1024
 
-// MaxScratchpadContextWindowFraction is the maximum fraction of contextWindow a single scratchpad read can consume (25%).
-const MaxScratchpadContextWindowFraction = 0.25
+// MaxScratchpadContextWindowFraction is the maximum fraction of contextWindow a single scratchpad read can consume (10%).
+const MaxScratchpadContextWindowFraction = 0.10
 
 // readScratchpadRaw retrieves raw stored text by entry ID, optionally paginated by line range,
 // without enforcing LLM contextWindow output size caps (used internally for zero-token macro expansion).
@@ -463,7 +463,7 @@ func readScratchpadRaw(agentDir string, id string, skipLines *int, numLines *int
 
 // GetScratchpad retrieves stored text by entry ID, optionally paginated by line range.
 // Rejects binary (.dat) entries outright per D48.
-// Enforces a hard output size cap per D63: refuses output exceeding 25% of runtime.json contextWindow
+// Enforces a hard output size cap per D63: refuses output exceeding 10% of runtime.json contextWindow
 // (or 200KB fallback when unset), suggesting line-based pagination or search.
 func GetScratchpad(agentDir string, id string, skipLines *int, numLines *int) (string, error) {
 	out, err := readScratchpadRaw(agentDir, id, skipLines, numLines)
@@ -480,7 +480,7 @@ func GetScratchpad(agentDir string, id string, skipLines *int, numLines *int) (s
 		}
 		estTokens := len(out) / 4
 		if estTokens > maxTokens {
-			return "", fmt.Errorf("scratchpad entry %q output is %d bytes (~%d estimated tokens), which exceeds the single-read limit of %d tokens (25%% of %d contextWindow) - use skip_lines and num_lines or search_scratchpad for pagination", id, len(out), estTokens, maxTokens, runtimeCfg.ContextWindow)
+			return "", fmt.Errorf("scratchpad entry %q output is %d bytes (~%d estimated tokens), which exceeds the single-read limit of %d tokens (10%% of %d contextWindow) - use skip_lines and num_lines or search_scratchpad for pagination", id, len(out), estTokens, maxTokens, runtimeCfg.ContextWindow)
 		}
 	} else {
 		if len(out) > MaxScratchpadReadSizeBytes {

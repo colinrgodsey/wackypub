@@ -459,7 +459,7 @@ func TestListScratchpads_OldFormatRobustness(t *testing.T) {
 func TestGetScratchpad_ContextWindowCap(t *testing.T) {
 	agentDir := t.TempDir()
 
-	// Write runtime.json with contextWindow = 8000 (25% cap = 2000 tokens ~ 8000 chars)
+	// Write runtime.json with contextWindow = 8000 (10% cap = 800 tokens ~ 3200 chars)
 	runtimeCfg := RuntimeConfig{ContextWindow: 8000}
 	cfgBytes, _ := json.Marshal(runtimeCfg)
 	if err := os.WriteFile(filepath.Join(agentDir, "runtime.json"), cfgBytes, 0644); err != nil {
@@ -478,10 +478,10 @@ func TestGetScratchpad_ContextWindowCap(t *testing.T) {
 		t.Fatalf("CreateScratchpad failed: %v", err)
 	}
 
-	// Full read should fail exceeding 25% of 8000 contextWindow (2000 tokens)
+	// Full read should fail exceeding 10% of 8000 contextWindow (800 tokens)
 	_, err = GetScratchpad(agentDir, entry.ID, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "exceeds the single-read limit of 2000 tokens (25% of 8000 contextWindow)") {
-		t.Fatalf("expected contextWindow 25%% cap error, got: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "exceeds the single-read limit of 800 tokens (10% of 8000 contextWindow)") {
+		t.Fatalf("expected contextWindow 10%% cap error, got: %v", err)
 	}
 
 	// Paginated read of 10 lines (~1000 chars ~ 250 tokens) should succeed
