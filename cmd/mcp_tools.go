@@ -109,34 +109,15 @@ func (m *mcpMount) isBusy(ctx context.Context, agentID string) bool {
 
 // waitForChange polls until the wait condition is met, the deadline passes,
 // or shutdown wakes it. until == "turn": a new turn beyond afterSeq.
-// until == "idle" (default): the agent is idle and every MCP-sent message
-// with ack seq <= afterSeq has finished or failed. The session file is
-// stat-checked before parsing, so a quiet session is never re-parsed; the
-// lock scan runs every fifth tick instead of every tick.
-// waitForChange polls until the wait condition is met, the deadline passes,
-// or shutdown wakes it. until == "turn": a new turn beyond afterSeq.
-// until == "idle" (default): the agent is idle and every MCP-sent message
-// with ack seq <= afterSeq has finished or failed. The session file is
-// stat-checked before parsing, so a quiet session is never re-parsed; the
-// lock scan runs every fifth tick instead of every tick.
-// waitForChange polls until the wait condition is met, the deadline passes,
-// or shutdown wakes it. until == "turn": a new turn beyond afterSeq.
-// until == "idle" (default): the agent is idle and every MCP-sent message
-// with ack seq <= afterSeq has finished or failed. The session file is
-// stat-checked before parsing, so a quiet session is never re-parsed; the
-// lock scan runs every fifth tick instead of every tick.
-// waitForChange polls until the wait condition is met, the deadline passes,
-// or shutdown wakes it. until == "turn": a new turn beyond afterSeq.
-// until == "idle" (default): the agent is idle and every MCP-sent message
-// with ack seq <= afterSeq has finished or failed. The session file is
-// stat-checked before parsing, so a quiet session is never re-parsed; the
-// lock scan runs every fifth tick instead of every tick.
+// until == "idle" (default): the agent is idle and no MCP-sent message with
+// ack seq <= afterSeq is still pending (queued or started). The session
+// file is stat-checked before parsing, so a quiet session is never
+// re-parsed; the lock scan runs every fifth tick instead of every tick.
 func (m *mcpMount) waitForChange(ctx context.Context, agentID string, afterSeq int64, maxWait time.Duration, until string) (changed, interrupted bool) {
 	deadline := time.Now().Add(maxWait)
 	sessionPath := filepath.Join(m.sdk.WorkspaceDir, agentID, adkAgent.SessionFileName)
 	baseSize, baseMod := statSession(sessionPath)
 	ticks := 0
-	stable := 0
 	ticker := time.NewTicker(mcpPollInterval)
 	defer ticker.Stop()
 	for {
@@ -149,10 +130,8 @@ func (m *mcpMount) waitForChange(ctx context.Context, agentID string, afterSeq i
 		}
 		ticks++
 		size, mod := statSession(sessionPath)
-		changed := size != baseSize || !mod.Equal(baseMod)
-		if changed {
+		if size != baseSize || !mod.Equal(baseMod) {
 			baseSize, baseMod = size, mod
-			stable = 0
 			if until == "turn" {
 				m.noteWaitRead()
 				if res, err := m.sdk.ReadSession(ctx, &agentv1.ReadSessionRequest{AgentId: agentID, AfterSeq: afterSeq}); err == nil && len(res.Turns) > 0 {
@@ -160,23 +139,8 @@ func (m *mcpMount) waitForChange(ctx context.Context, agentID string, afterSeq i
 				}
 			}
 		}
-		if until == "idle" && ticks%5 == 0 {
-			busy := m.isBusy(ctx, agentID)
-			settled := m.runner.settled(agentID, afterSeq)
-			if !busy && settled {
-				stable++
-				if stable >= 2 {
-					if res, err := m.sdk.ReadSession(ctx, &agentv1.ReadSessionRequest{AgentId: agentID, AfterSeq: afterSeq}); err == nil {
-						latest, ok := m.runner.latestState(agentID, afterSeq)
-						if len(res.Turns) >= 2 || (ok && latest == mcpStateFailed) {
-							return true, false
-						}
-					}
-					stable = 0
-				}
-			} else {
-				stable = 0
-			}
+		if until == "idle" && ticks%5 == 0 && !m.isBusy(ctx, agentID) && m.runner.settled(agentID, afterSeq) {
+			return true, false
 		}
 		if time.Now().After(deadline) {
 			return false, false
@@ -359,26 +323,42 @@ func turnText(turn readSessionTurn) string {
 	return sb.String()
 }
 
-// cutTurnText replaces a turn's text parts with a single text part holding
-// text[:budget] and points Next at the remainder, if any.
-func cutTurnText(turn readSessionTurn, budget int) readSessionTurn {
+// shrinkTurn cuts a turn's text to budget and shortens its tool parts
+// (keeping name and full size) so the turn fits the byte cap. The text
+// parts collapse into one text part, like cutTurnText.
+func shrinkTurn(turn readSessionTurn, budget int) readSessionTurn {
 	text := turnText(turn)
-	if budget >= len(text) {
-		return turn
-	}
 	if budget < 0 {
 		budget = 0
+	}
+	if budget > len(text) {
+		budget = len(text)
 	}
 	for budget > 0 && !utf8.ValidString(text[:budget]) {
 		budget--
 	}
 	var parts []readSessionPart
 	for _, p := range turn.Parts {
-		if p.Type != "text" && p.Type != "thought" {
-			parts = append(parts, p)
+		if p.Type == "text" || p.Type == "thought" {
+			continue
 		}
+		switch p.Type {
+		case "tool_call":
+			if len(p.Args) > mcpToolShrinkCap {
+				p.Args = p.Args[:utf8Boundary(p.Args, mcpToolShrinkCap)]
+				p.Truncated = true
+			}
+		case "tool_result":
+			if len(p.Text) > mcpToolShrinkCap {
+				p.Text = p.Text[:utf8Boundary(p.Text, mcpToolShrinkCap)]
+				p.Truncated = true
+			}
+		}
+		parts = append(parts, p)
 	}
-	parts = append(parts, readSessionPart{Type: "text", Text: text[:budget]})
+	if budget > 0 || text != "" {
+		parts = append(parts, readSessionPart{Type: "text", Text: text[:budget]})
+	}
 	out := turn
 	out.Parts = parts
 	if budget < len(text) {
@@ -387,11 +367,27 @@ func cutTurnText(turn readSessionTurn, budget int) readSessionTurn {
 	return out
 }
 
+// utf8Boundary returns the largest cut <= n that does not split a rune.
+func utf8Boundary(s string, n int) int {
+	if n >= len(s) {
+		return len(s)
+	}
+	for n > 0 && !utf8.ValidString(s[:n]) {
+		n--
+	}
+	return n
+}
+
+const mcpToolShrinkCap = 256
+
 // fitTurns applies the byte cap. Forward (after_seq > 0) keeps leading
 // turns and pages via next_after_seq; newest-first keeps the newest turns
-// that fit and reports how many older ones were left out. A turn whose text
-// alone overflows is included with its text cut and Next set.
+// that fit and reports how many earlier ones were left out. A turn that
+// overflows is shrunk (text cut, tool parts shortened) rather than
+// dropped, so every read makes progress: at least one turn, or a cursor
+// past the turn that could not fit.
 func fitTurns(turns []readSessionTurn, newestFirst bool) (kept []readSessionTurn, truncated bool, nextAfterSeq int64, omitted int) {
+	kept = []readSessionTurn{}
 	order := make([]int, len(turns))
 	for i := range turns {
 		order[i] = i
@@ -400,46 +396,54 @@ func fitTurns(turns []readSessionTurn, newestFirst bool) (kept []readSessionTurn
 		slices.Reverse(order)
 	}
 	total := 0
-	var firstKept int = -1
+	oldestKept := -1
 	for _, idx := range order {
 		t := turns[idx]
 		b, err := json.Marshal(t)
-		if err != nil {
-			continue
-		}
-		if total+len(b)+2 <= mcpReadSessionCap {
+		if err == nil && total+len(b)+2 <= mcpReadSessionCap {
 			kept = append(kept, t)
 			total += len(b) + 2
-			if firstKept == -1 {
-				firstKept = idx
+			if oldestKept == -1 || idx < oldestKept {
+				oldestKept = idx
 			}
 			continue
 		}
-		// Overflow: cut this turn's text until it marshals under the cap.
+		// Overflow: shrink this turn until it marshals under the cap.
 		// JSON escaping can inflate the cut, so shrink until it fits.
+		fitted := false
 		for budget := mcpReadSessionCap - total - 512; budget >= 256; budget -= budget / 4 {
-			cut := cutTurnText(t, budget)
+			cut := shrinkTurn(t, budget)
 			if cb, err := json.Marshal(cut); err == nil && total+len(cb)+2 <= mcpReadSessionCap {
 				kept = append(kept, cut)
-				if firstKept == -1 {
-					firstKept = idx
+				total += len(cb) + 2
+				if oldestKept == -1 || idx < oldestKept {
+					oldestKept = idx
 				}
 				truncated = true
-				if !newestFirst {
-					nextAfterSeq = cut.Seq
-				}
+				fitted = true
 				break
 			}
 		}
-		break
+		if fitted {
+			if !newestFirst {
+				nextAfterSeq = t.Seq
+				break
+			}
+			continue
+		}
+		// Even maximally shrunk it does not fit. Forward: move the cursor
+		// past it. Newest-first: try the next-older turn.
+		if !newestFirst {
+			nextAfterSeq = t.Seq
+			break
+		}
 	}
 	if newestFirst {
-		if firstKept == -1 {
+		if oldestKept == -1 {
 			omitted = len(turns)
 		} else {
-			omitted = firstKept
+			omitted = oldestKept
 		}
-		// Restore chronological order.
 		slices.SortFunc(kept, func(a, b readSessionTurn) int { return int(a.Seq - b.Seq) })
 		return kept, truncated, 0, omitted
 	}

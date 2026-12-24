@@ -37,13 +37,13 @@ func newFakeGenerate() *fakeGenerate {
 	return &fakeGenerate{release: make(chan struct{}), lockRelease: make(chan struct{}), started: make(chan string, 16)}
 }
 
-func (f *fakeGenerate) generate(ctx context.Context, agentID, text string, onLanded func()) error {
+func (f *fakeGenerate) generate(ctx context.Context, agentID, text string, seq int64, onLanded func()) error {
 	f.mu.Lock()
 	f.calls = append(f.calls, text)
 	f.mu.Unlock()
-	f.started <- text
 	if f.holdLock {
 		// Waiting for the lock: no landed turn yet.
+		f.started <- text
 		select {
 		case <-f.lockRelease:
 		case <-ctx.Done():
@@ -54,6 +54,7 @@ func (f *fakeGenerate) generate(ctx context.Context, agentID, text string, onLan
 	if f.onStart != nil {
 		f.onStart(agentID, text)
 	}
+	f.started <- text
 	if f.failErr != nil {
 		// A failed turn releases the lock, like the real one.
 		if f.onEnd != nil {
@@ -714,4 +715,135 @@ func TestFitTurnsNewlineHeavy(t *testing.T) {
 	if len(payload) > mcpReadSessionCap {
 		t.Errorf("kept payload %d bytes exceeds cap %d", len(payload), mcpReadSessionCap)
 	}
+}
+
+// A follow-up wait from the user turn's seq returns once the reply lands:
+// the user turn already landed, so only one new turn is expected.
+func TestMCPWaitFromUserTurnSeq(t *testing.T) {
+	fake := newFakeGenerate()
+	_, srv, _, ws := mcpToolsServer(t, fake)
+	fake.onStart = func(agentID, text string) {
+		writeLock(t, ws, agentID)
+		appendUserTurn(t, ws, agentID, text)
+	}
+	fake.onEnd = func(agentID, text string) {
+		appendModelTurn(t, ws, agentID, "reply: "+text)
+		removeLock(t, ws, agentID)
+	}
+	client := srv.Client()
+	ack := sendMessage(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "text": "hello"})
+	<-fake.started
+	first := readSessionTool(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "after_seq": ack.Seq})
+	if len(first.Turns) != 1 || first.Turns[0].Role != "user" {
+		t.Fatalf("first read should see only the user turn, got %v", first.Turns)
+	}
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		close(fake.release)
+	}()
+	start := time.Now()
+	out := readSessionTool(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "after_seq": first.Turns[0].Seq, "wait_seconds": 15})
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("wait from user turn seq ran %v, expected early return", elapsed)
+	}
+	if len(out.Turns) == 0 || out.Turns[len(out.Turns)-1].Role != "model" {
+		t.Fatalf("expected the model reply after the wait, got %v", out.Turns)
+	}
+}
+
+// A turn with many large tool results is shrunk, not dropped, and forward
+// paging reaches the end of the session.
+func TestMCPForwardPagingOversizedToolResultTurn(t *testing.T) {
+	fake := newFakeGenerate()
+	_, srv, _, ws := mcpToolsServer(t, fake)
+	close(fake.release)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	_ = enc.Encode(map[string]any{"role": "user", "parts": []map[string]any{{"text": "go"}}, "seq": 1})
+	big := "x"
+	for i := 0; i < 9000; i++ {
+		big += "y"
+	}
+	var parts []map[string]any
+	for i := 0; i < 10; i++ {
+		parts = append(parts, map[string]any{"functionResponse": map[string]any{
+			"name": "big_tool", "response": map[string]any{"output": big},
+		}})
+	}
+	_ = enc.Encode(map[string]any{"role": "model", "parts": parts, "seq": 2})
+	_ = enc.Encode(map[string]any{"role": "model", "parts": []map[string]any{{"text": "final answer"}}, "seq": 3})
+	if err := os.WriteFile(filepath.Join(ws, "dranbo", "session.jsonl"), buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	client := srv.Client()
+	out := readSessionTool(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "after_seq": 1})
+	if len(out.Turns) != 1 || out.Turns[0].Seq != 2 {
+		t.Fatalf("expected the oversized turn 2, got %v", out.Turns)
+	}
+	if len(out.Turns[0].Parts) != 10 {
+		t.Fatalf("expected 10 tool result parts, got %d", len(out.Turns[0].Parts))
+	}
+	for _, p := range out.Turns[0].Parts {
+		if p.Type != "tool_result" || p.Name != "big_tool" || !p.Truncated || p.FullBytes <= 256 {
+			t.Errorf("tool part should keep name + full size, got %+v", p)
+		}
+		if len(p.Text) > 256 {
+			t.Errorf("tool result not shrunk: %d bytes", len(p.Text))
+		}
+	}
+	if !out.Truncated || out.NextAfterSeq != 2 {
+		t.Errorf("expected truncated with next_after_seq 2, got truncated=%v next=%d", out.Truncated, out.NextAfterSeq)
+	}
+	next := readSessionTool(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "after_seq": out.NextAfterSeq})
+	if len(next.Turns) != 1 || next.Turns[0].Seq != 3 {
+		t.Errorf("paging forward should reach turn 3, got %v", next.Turns)
+	}
+	// turns is always an array, never null.
+	empty := readSessionTool(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "after_seq": 99})
+	if empty.Turns == nil {
+		t.Errorf("empty read should return turns as [], got null")
+	}
+}
+
+func TestMCPOmittedCountsExact(t *testing.T) {
+	fake := newFakeGenerate()
+	_, srv, _, ws := mcpToolsServer(t, fake)
+	close(fake.release)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	for i := 1; i <= 5; i++ {
+		_ = enc.Encode(map[string]any{"role": "model", "parts": []map[string]any{{"text": strings.Repeat("z", 9000)}}, "seq": i})
+	}
+	if err := os.WriteFile(filepath.Join(ws, "dranbo", "session.jsonl"), buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	client := srv.Client()
+	out := readSessionTool(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo"})
+	if len(out.Turns) != 4 {
+		t.Fatalf("expected newest 4 turns (3 full + 1 cut), got %d", len(out.Turns))
+	}
+	if out.Turns[0].Seq != 2 || out.Turns[3].Seq != 5 {
+		t.Errorf("expected seqs 2-5, got %v", out.Turns)
+	}
+	if out.Omitted != 1 {
+		t.Errorf("expected omitted=1, got %d", out.Omitted)
+	}
+	if out.Turns[0].Next == nil {
+		t.Errorf("oldest kept turn should be cut with Next, got %+v", out.Turns[0])
+	}
+}
+
+// A message reads started while the model is still running: started means
+// the user turn was written, not that the first chunk arrived.
+func TestMCPSlowModelCallReadsStarted(t *testing.T) {
+	fake := newFakeGenerate()
+	mount, srv, _, _ := mcpToolsServer(t, fake)
+	client := srv.Client()
+	ack := sendMessage(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "text": "slow"})
+	<-fake.started // landed (user turn written), blocked on release
+	if got := messageState(t, mount, "dranbo", ack.ID); got != mcpStateStarted {
+		t.Fatalf("expected started during the model call, got %s", got)
+	}
+	close(fake.release)
+	waitForState(t, mount, "dranbo", ack.ID, mcpStateFinished, 5*time.Second)
 }

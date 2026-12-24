@@ -3,7 +3,9 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sync"
+	"time"
 
 	adkAgent "github.com/colinrgodsey/wackypub/pkg/agent"
 	agentv1 "github.com/colinrgodsey/wackypub/pkg/agent/v1"
@@ -55,7 +57,7 @@ type mcpRunner struct {
 	sdk *adkAgent.AgentSDK
 	// generate runs one turn; onLanded fires when the user turn is durably
 	// appended (the lock is held), before generation completes.
-	generate func(ctx context.Context, agentID, text string, onLanded func()) error
+	generate func(ctx context.Context, agentID, text string, seq int64, onLanded func()) error
 	logf     func(format string, args ...any)
 
 	mu       sync.Mutex
@@ -79,7 +81,10 @@ func newMCPRunner(sdk *adkAgent.AgentSDK, logf func(format string, args ...any))
 // sdkGenerate runs one turn through AddAndGenerateTurnStream, draining the
 // stream to completion. The context is the worker's detached context: it
 // outlives the HTTP request that queued the message.
-func (r *mcpRunner) sdkGenerate(ctx context.Context, agentID, text string, onLanded func()) error {
+// sdkGenerate runs one turn through AddAndGenerateTurnStream. onLanded fires
+// as soon as the user turn is written (the lock is held), before the first
+// model chunk, so the message reads started while the model runs.
+func (r *mcpRunner) sdkGenerate(ctx context.Context, agentID, text string, seq int64, onLanded func()) error {
 	stream := adkAgent.NewInProcessStream[agentv1.AddAndGenerateTurnStreamResponse](ctx, 16)
 	errCh := make(chan error, 1)
 	go func() {
@@ -89,12 +94,29 @@ func (r *mcpRunner) sdkGenerate(ctx context.Context, agentID, text string, onLan
 			UserMessage: text,
 		}, stream)
 	}()
-	first := true
-	for range stream.Chunks() {
-		if first {
-			first = false
-			onLanded() // the user turn was appended before the first chunk
+	go func() {
+		var lastSize int64 = -1
+		var lastMod time.Time
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			size, mod := statSession(filepath.Join(r.sdk.WorkspaceDir, agentID, adkAgent.SessionFileName))
+			if size == lastSize && mod.Equal(lastMod) {
+				continue
+			}
+			lastSize, lastMod = size, mod
+			if res, err := r.sdk.ReadSession(context.Background(), &agentv1.ReadSessionRequest{AgentId: agentID, AfterSeq: seq}); err == nil && len(res.Turns) > 0 {
+				onLanded()
+				return
+			}
 		}
+	}()
+	for range stream.Chunks() {
 		// Chunks land in the session; the tool response is the ack, not the turn.
 	}
 	return <-errCh
@@ -164,11 +186,13 @@ func (r *mcpRunner) worker(agentID string, ar *mcpAgentRunner) {
 
 		landed := func() {
 			ar.mu.Lock()
-			ar.landed = msg
-			msg.state = mcpStateStarted
+			if msg.state == mcpStateQueued {
+				ar.landed = msg
+				msg.state = mcpStateStarted
+			}
 			ar.mu.Unlock()
 		}
-		err := r.generate(ctx, agentID, msg.text, landed)
+		err := r.generate(ctx, agentID, msg.text, msg.seq, landed)
 
 		ar.mu.Lock()
 		cancel()
@@ -207,22 +231,6 @@ func (r *mcpRunner) cancelCurrent(agentID string) bool {
 	}
 	ar.cancel()
 	return true
-}
-
-// latestState returns the state of the most recently sent message with ack
-// seq <= afterSeq (the one a wait on afterSeq is waiting on).
-func (r *mcpRunner) latestState(agentID string, afterSeq int64) (mcpMessageState, bool) {
-	var best *mcpMessage
-	for i := range r.messages(agentID) {
-		msg := r.messages(agentID)[i]
-		if msg.seq <= afterSeq && (best == nil || msg.id > best.id) {
-			best = &msg
-		}
-	}
-	if best == nil {
-		return "", false
-	}
-	return best.state, true
 }
 
 // settled reports whether every message with ack seq <= afterSeq has
