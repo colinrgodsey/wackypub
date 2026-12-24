@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	adkAgent "github.com/colinrgodsey/wackypub/pkg/agent"
+	"google.golang.org/genai"
 )
 
 type mcpCLILogBuffer struct {
@@ -230,7 +232,7 @@ func TestMCPCLIRunResultAndGuards(t *testing.T) {
 		t.Fatalf("failing command result = %+v", result)
 	}
 
-	for _, args := range [][]string{{"tcp-serve"}, {"stdio-serve"}, {"tcp-bridge"}, {"agent", "repl"}, {"--ws"}, {"--ws=x"}, {"--remote"}} {
+	for _, args := range [][]string{{"tcp-serve"}, {"stdio-serve"}, {"tcp-bridge"}, {"agent", "repl"}, {"agent", "watch"}, {"--ws"}, {"--ws=x"}, {"--remote"}} {
 		_, data = mcpCLICall(t, s, "/mcp/_all_", map[string]any{"args": args})
 		text := mcpCLIResultText(t, data)
 		if !strings.Contains(text, "refusing") {
@@ -346,9 +348,6 @@ func TestMCPCLIEnvAndGuardUnit(t *testing.T) {
 }
 
 func TestMCPCLITimeoutUnit(t *testing.T) {
-	old := mcpCLIMaxRunAge
-	mcpCLIMaxRunAge = 100 * time.Millisecond
-	t.Cleanup(func() { mcpCLIMaxRunAge = old })
 	dir := t.TempDir()
 	script := filepath.Join(dir, "fake-cli")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 5\n"), 0o755); err != nil {
@@ -356,6 +355,7 @@ func TestMCPCLITimeoutUnit(t *testing.T) {
 	}
 	runner := newMCPCLIRunner(dir)
 	runner.binary = script
+	runner.maxRunAge = 100 * time.Millisecond
 	run, err := runner.start([]string{}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -446,7 +446,7 @@ func TestMCPCLILiteralArgumentAndTokenRedaction(t *testing.T) {
 }
 
 func TestMCPCLIShutdownPrompt(t *testing.T) {
-	s := startMCPCLIServer(t, "delayed-answer", 10*time.Second)
+	s := startMCPCLIServer(t, "delayed-answer", 2*time.Second)
 	go func() {
 		_, _ = mcpCLICall(t, s, "/mcp/_all_", map[string]any{
 			"args": []string{"agent", "prompt", s.agentID}, "stdin": "hello", "wait_seconds": 80,
@@ -486,4 +486,122 @@ func TestMCPCLIConcurrentLimitUnit(t *testing.T) {
 		t.Fatal("expected the concurrency limit to refuse another command")
 	}
 	runner.Shutdown()
+}
+
+func TestMCPCLIFinishRetentionUnit(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fake-cli")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runner := newMCPCLIRunner(dir)
+	runner.binary = script
+	runner.finishedTTL = 1500 * time.Millisecond
+	first, err := runner.start(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-first.done
+	if _, err := runner.start(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if runner.get(first.id) == nil {
+		t.Fatal("finished run was pruned from its start time instead of finish time")
+	}
+	time.Sleep(1600 * time.Millisecond)
+	if _, err := runner.start(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if runner.get(first.id) != nil {
+		t.Fatal("finished run was not pruned after the retention hour")
+	}
+	runner.Shutdown()
+}
+
+func TestMCPCLIGracefulStopUnit(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fake-cli")
+	scriptText := "#!/bin/sh" + "\n" + "trap 'sleep 1; exit 0' TERM" + "\n" + "while :; do sleep 1; done" + "\n"
+	if err := os.WriteFile(script, []byte(scriptText), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runner := newMCPCLIRunner(dir)
+	runner.binary = script
+	run, err := runner.start(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	run.kill()
+	select {
+	case <-run.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("command did not finish after SIGTERM")
+	}
+	if run.cmd.ProcessState.ExitCode() != 0 {
+		t.Fatalf("command was killed instead of finishing gracefully: %d", run.cmd.ProcessState.ExitCode())
+	}
+	runner.Shutdown()
+}
+
+func TestMCPCLIWaitDelayUnit(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fake-cli")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n(sleep 2) &\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runner := newMCPCLIRunner(dir)
+	runner.binary = script
+	runner.waitDelay = 100 * time.Millisecond
+	run, err := runner.start(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-run.done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("WaitDelay did not bound waiting for a background child")
+	}
+	runner.Shutdown()
+}
+
+func TestMCPCLICutUTF8Unit(t *testing.T) {
+	data := []byte{0xff, 'a', 'b', 0xf0, 0x9f, 0x98, 0x80}
+	if got := mcpCLICutUTF8(data, 6); got != 3 {
+		t.Fatalf("cut = %d, want 3", got)
+	}
+	complete := []byte{0xff, 'a', 0xf0, 0x9f, 0x98, 0x80}
+	if got := mcpCLICutUTF8(complete, len(complete)); got != len(complete) {
+		t.Fatalf("complete rune was cut: %d", got)
+	}
+}
+
+func TestMCPCLIReadSessionLast(t *testing.T) {
+	s := startMCPCLIServer(t, "answer", 0)
+	agentDir := filepath.Join(s.wsDir, s.agentID)
+	for i := 0; i < 5; i++ {
+		if _, err := adkAgent.AppendSessionContent(agentDir, genai.NewContentFromText(fmt.Sprintf("turn-%d", i), "user")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, data := mcpCLICall(t, s, "/mcp/_all_", map[string]any{
+		"args": []string{"agent", "read-session", s.agentID, "--last", "2"},
+	})
+	var result map[string]any
+	if err := json.Unmarshal([]byte(mcpCLIResultText(t, data)), &result); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(result["stdout"].(string)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected two turns, got %d: %s", len(lines), result["stdout"])
+	}
+	for i, line := range lines {
+		var turn map[string]any
+		if err := json.Unmarshal([]byte(line), &turn); err != nil {
+			t.Fatal(err)
+		}
+		if turn["seq"].(float64) != float64(i+4) {
+			t.Fatalf("unexpected turn seq: %+v", turn)
+		}
+	}
 }

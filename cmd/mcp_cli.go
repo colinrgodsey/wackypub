@@ -29,13 +29,16 @@ const (
 	mcpCLIMaxCapture       = 10 << 20
 	mcpCLIMaxConcurrent    = 16
 	mcpCLIFinishedKeep     = 32
-	mcpCLIFinishedTTL      = time.Hour
 	mcpCLIImageMaxSide     = 1568
 	mcpCLIImageMaxBytes    = 700 * 1024
 	mcpMaxRequestBodyBytes = 16 << 20
 )
 
-var mcpCLIMaxRunAge = 2 * time.Hour
+const (
+	mcpCLIDefaultMaxRunAge   = 2 * time.Hour
+	mcpCLIDefaultWaitDelay   = 5 * time.Second
+	mcpCLIDefaultFinishedTTL = time.Hour
+)
 
 type mcpCLIArgs struct {
 	Args        []string `json:"args,omitempty"`
@@ -81,6 +84,7 @@ type mcpCLIRun struct {
 	stderr   *mcpCLICapture
 	done     chan struct{}
 	start    time.Time
+	finish   time.Time
 	timer    *time.Timer
 	mu       sync.Mutex
 	timedOut bool
@@ -94,7 +98,7 @@ func (r *mcpCLIRun) kill() {
 		return
 	}
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-	time.AfterFunc(100*time.Millisecond, func() {
+	time.AfterFunc(10*time.Second, func() {
 		select {
 		case <-r.done:
 			return
@@ -120,14 +124,17 @@ type mcpCLIResult struct {
 }
 
 type mcpCLIRunner struct {
-	mu       sync.Mutex
-	binary   string
-	dir      string
-	runs     map[string]*mcpCLIRun
-	active   int
-	finished []string
-	stopCh   chan struct{}
-	stopOnce sync.Once
+	mu          sync.Mutex
+	binary      string
+	dir         string
+	runs        map[string]*mcpCLIRun
+	active      int
+	finished    []string
+	stopCh      chan struct{}
+	stopOnce    sync.Once
+	maxRunAge   time.Duration
+	waitDelay   time.Duration
+	finishedTTL time.Duration
 }
 
 func newMCPCLIRunner(dir string) *mcpCLIRunner {
@@ -136,10 +143,13 @@ func newMCPCLIRunner(dir string) *mcpCLIRunner {
 		binary = "wackypub"
 	}
 	return &mcpCLIRunner{
-		binary: binary,
-		dir:    dir,
-		runs:   map[string]*mcpCLIRun{},
-		stopCh: make(chan struct{}),
+		binary:      binary,
+		dir:         dir,
+		runs:        map[string]*mcpCLIRun{},
+		stopCh:      make(chan struct{}),
+		maxRunAge:   mcpCLIDefaultMaxRunAge,
+		waitDelay:   mcpCLIDefaultWaitDelay,
+		finishedTTL: mcpCLIDefaultFinishedTTL,
 	}
 }
 
@@ -179,12 +189,15 @@ func mcpCLIGuard(args []string) error {
 		if a == "repl" && i > 0 && args[i-1] == "agent" {
 			return fmt.Errorf("refusing interactive commands")
 		}
+		if a == "watch" && i > 0 && args[i-1] == "agent" {
+			return fmt.Errorf("refusing agent watch; use read-session --last instead")
+		}
 	}
 	return nil
 }
 
 func (r *mcpCLIRunner) pruneLocked(now time.Time) {
-	cutoff := now.Add(-mcpCLIFinishedTTL)
+	cutoff := now.Add(-r.finishedTTL)
 	kept := make([]string, 0, len(r.finished))
 	for _, id := range r.finished {
 		run := r.runs[id]
@@ -193,7 +206,7 @@ func (r *mcpCLIRunner) pruneLocked(now time.Time) {
 		}
 		select {
 		case <-run.done:
-			if run.start.Before(cutoff) {
+			if !run.finish.IsZero() && run.finish.Before(cutoff) {
 				delete(r.runs, id)
 				continue
 			}
@@ -226,6 +239,7 @@ func (r *mcpCLIRunner) start(args []string, stdin []byte) (*mcpCLIRun, error) {
 		run.id = mcpCLINewID()
 	}
 	cmd := exec.Command(r.binary, args...)
+	cmd.WaitDelay = r.waitDelay
 	cmd.Dir = r.dir
 	cmd.Env = mcpCLIEnv()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -240,7 +254,7 @@ func (r *mcpCLIRunner) start(args []string, stdin []byte) (*mcpCLIRun, error) {
 	run.cmd = cmd
 	r.runs[run.id] = run
 	r.active++
-	run.timer = time.AfterFunc(mcpCLIMaxRunAge, func() {
+	run.timer = time.AfterFunc(r.maxRunAge, func() {
 		run.mu.Lock()
 		run.timedOut = true
 		run.mu.Unlock()
@@ -249,6 +263,9 @@ func (r *mcpCLIRunner) start(args []string, stdin []byte) (*mcpCLIRun, error) {
 	go func() {
 		_ = cmd.Wait()
 		run.timer.Stop()
+		run.mu.Lock()
+		run.finish = time.Now()
+		run.mu.Unlock()
 		r.mu.Lock()
 		r.active--
 		r.finished = append(r.finished, run.id)
@@ -293,6 +310,19 @@ func (r *mcpCLIRunner) wait(ctx context.Context, run *mcpCLIRun, wait time.Durat
 	}
 }
 
+func mcpCLICutUTF8(data []byte, n int) int {
+	cut := n
+	for i := 0; i < 4 && cut > 0; i++ {
+		r, size := utf8.DecodeLastRune(data[:cut])
+		if r == utf8.RuneError && size == 1 && data[cut-1] >= utf8.RuneSelf {
+			cut--
+			continue
+		}
+		break
+	}
+	return cut
+}
+
 func (r *mcpCLIRunner) result(run *mcpCLIRun, running bool) *mcpCLIResult {
 	stdout, stdoutTotal, stdoutComplete := run.stdout.snapshot()
 	stderr, stderrTotal, _ := run.stderr.snapshot()
@@ -324,11 +354,7 @@ func (r *mcpCLIRunner) result(run *mcpCLIRun, running bool) *mcpCLIResult {
 		return res
 	}
 	if len(stdout) > mcpCLIStreamCap {
-		cut := mcpCLIStreamCap
-		for cut > 0 && !utf8.ValidString(string(stdout[:cut])) {
-			cut--
-		}
-		stdout = stdout[:cut]
+		stdout = stdout[:mcpCLICutUTF8(stdout, mcpCLIStreamCap)]
 		res.StdoutTruncated = true
 	}
 	res.Stdout = string(stdout)

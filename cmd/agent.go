@@ -632,8 +632,12 @@ readers run concurrently with writers).`,
 			return err
 		}
 
+		turns := resp.GetTurns()
+		if readSessionLastFlag > 0 && len(turns) > readSessionLastFlag {
+			turns = turns[len(turns)-readSessionLastFlag:]
+		}
 		enc := json.NewEncoder(os.Stdout)
-		for _, t := range resp.GetTurns() {
+		for _, t := range turns {
 			if err := enc.Encode(t); err != nil {
 				return fmt.Errorf("failed to encode turn: %w", err)
 			}
@@ -1874,6 +1878,7 @@ func init() {
 	agentCmd.AddCommand(agentCancelCmd)
 	agentCmd.AddCommand(agentStripSignaturesCmd)
 	agentCmd.AddCommand(agentStripThinkingCmd)
+	agentReadSessionCmd.Flags().IntVar(&readSessionLastFlag, "last", 0, "Print only the last N turns")
 	agentCmd.AddCommand(agentReadSessionCmd)
 	agentCmd.AddCommand(agentReadMemoryCmd)
 	agentCmd.AddCommand(agentRenderPromptCmd)
@@ -1899,6 +1904,8 @@ func init() {
 
 	RootCmd.AddCommand(agentCmd)
 }
+
+var readSessionLastFlag int
 
 var agentContextJSONFlag bool
 
