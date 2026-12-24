@@ -130,7 +130,7 @@ func (m *mcpMount) serverForRequest(r *http.Request) *mcp.Server {
 	scope, _ := r.Context().Value(mcpScopeKey{}).(mcpScope)
 	description := "Run the wackypub CLI in the served workspace. args is an array of CLI arguments; optional stdin or stdin_base64 supplies input. wait_seconds bounds only how long this call waits. A running command returns a run id that can be polled with run."
 	if !scope.all {
-		description = mcpScopeDescription(scope)
+		description += " " + mcpScopeDescription(scope)
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "wackypub", Version: "0.1.0"}, nil)
 	mcp.AddTool(server, &mcp.Tool{

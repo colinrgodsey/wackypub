@@ -198,8 +198,10 @@ func TestMCPCLIListAndPaths(t *testing.T) {
 	}
 	data = mcpCLIData(t, body)
 	description := data["result"].(map[string]any)["tools"].([]any)[0].(map[string]any)["description"].(string)
-	if !strings.Contains(description, s.agentID) || !strings.Contains(description, "scratchpad") {
-		t.Fatalf("scoped description missing limits: %s", description)
+	for _, want := range []string{"args", "stdin", "wait_seconds", "run", s.agentID, "scratchpad"} {
+		if !strings.Contains(description, want) {
+			t.Fatalf("scoped description missing %q: %s", want, description)
+		}
 	}
 	for _, path := range []string{"/mcp/,", "/mcp/a/b", "/mcp/.."} {
 		status, _ = mcpCLIRequest(t, s.base+path, s.token, "tools/list", nil)
