@@ -218,8 +218,18 @@ func (s *FileSessionService) Delete(ctx context.Context, req *session.DeleteRequ
 	return nil
 }
 
+const syntheticMemoryInvocationID = "turn_0"
+
 func (s *FileSessionService) AppendEvent(ctx context.Context, sess session.Session, evt *session.Event) error {
 	if evt == nil || evt.Content == nil {
+		return nil
+	}
+
+	// Get reconstructs history events with turn_N invocation IDs. The synthetic
+	// persistent-memory event is turn_0; it is already represented in memory and
+	// must never be written to session.jsonl. Real runner events use invocation
+	// IDs, even when their text quotes the memory tag.
+	if evt.InvocationID == syntheticMemoryInvocationID && len(evt.Content.Parts) > 0 && strings.Contains(evt.Content.Parts[0].Text, "<PERSISTENT_MEMORY>") {
 		return nil
 	}
 
@@ -232,13 +242,6 @@ func (s *FileSessionService) AppendEvent(ctx context.Context, sess session.Sessi
 
 	agentID := sess.ID()
 	agentDir := filepath.Join(s.wsDir, agentID)
-
-	// Check if this is the first system/memory turn prefix (do not re-persist it to session.jsonl)
-	if len(evt.Content.Parts) > 0 && evt.Content.Parts[0].Text != "" {
-		if strings.Contains(evt.Content.Parts[0].Text, "<PERSISTENT_MEMORY>") {
-			return nil
-		}
-	}
 
 	report, err := AppendSessionContent(agentDir, evt.Content)
 	if err == nil {
