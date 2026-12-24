@@ -137,24 +137,15 @@ func DetectBinaryData(data []byte) (bool, string) {
 // sniffed over its complete content so binary bytes appearing after a text prefix are still
 // caught before any text is returned.
 func sniffScratchpadEntry(filePath string, namedBinary bool) (bool, string, int64, error) {
-	header, err := ReadMediaHeader(filePath)
+	// Decide on the complete content only, exactly as CreateScratchpad and readScratchpadRaw do.
+	// A header-only check saves nothing here - text entries are read in full anyway - and it is
+	// actively wrong: a multi-byte character cut by the 262-byte header edge makes valid UTF-8
+	// text look like invalid UTF-8 and reports an ordinary note as binary.
+	data, err := os.ReadFile(filePath)
 	if err != nil {
 		return false, "", 0, err
 	}
-	isBinary, mimeType := DetectBinaryData(header)
-	// A .txt entry that looks like text in the header can still hide binary bytes later, and a
-	// .dat entry whose header is plain text (a PDF with a long text comment) cannot have its type
-	// named from the header either. Both need the complete entry.
-	needsFull := (!namedBinary && !isBinary) || (namedBinary && mimeType == "text/plain")
-	if needsFull {
-		data, err := os.ReadFile(filePath)
-		if err != nil {
-			return false, "", 0, err
-		}
-		if isBinaryFull, mimeFull := DetectBinaryData(data); isBinaryFull {
-			isBinary, mimeType = true, mimeFull
-		}
-	}
+	isBinary, mimeType := DetectBinaryData(data)
 	var size int64
 	if info, err := os.Stat(filePath); err == nil {
 		size = info.Size()

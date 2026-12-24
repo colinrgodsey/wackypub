@@ -151,3 +151,46 @@ func TestPDFBinaryPastHeaderStillCaught(t *testing.T) {
 		t.Fatalf("pdf sniff = %v %q, %v", isBin, mime, err)
 	}
 }
+
+// A multi-byte character cut by the 262-byte media-header edge must not make an ordinary note
+// look like invalid UTF-8. Test 2-, 3- and 4-byte characters at every position across that edge,
+// through get_scratchpad's complete-content decision and the text read.
+func TestSniffScratchpadEntryMultiByteEdge(t *testing.T) {
+	chars := []struct {
+		name string
+		r    string
+		size int
+	}{
+		{"2-byte", "é", 2},
+		{"3-byte", "—", 3},
+		{"4-byte", "😀", 4},
+	}
+	for _, tc := range chars {
+		if len(tc.r) != tc.size {
+			t.Fatalf("%s: utf8 length = %d, want %d", tc.name, len(tc.r), tc.size)
+		}
+		for offset := 255; offset <= 270; offset++ {
+			text := strings.Repeat("a", offset) + tc.r + " trailing text"
+			dir := t.TempDir()
+			entry, err := CreateScratchpad(dir, text, "test")
+			if err != nil {
+				t.Fatalf("%s offset %d create: %v", tc.name, offset, err)
+			}
+			if entry.IsBinary {
+				t.Fatalf("%s offset %d stored as binary", tc.name, offset)
+			}
+			filePath, _, namedBinary, err := findScratchpadFile(dir, entry.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			isBin, _, _, err := sniffScratchpadEntry(filePath, namedBinary)
+			if err != nil || isBin {
+				t.Fatalf("%s offset %d: get_scratchpad sniff says binary (isBin=%v, err=%v)", tc.name, offset, isBin, err)
+			}
+			out, err := GetScratchpad(dir, entry.ID, nil, nil)
+			if err != nil || out != text {
+				t.Fatalf("%s offset %d: read = %q, %v", tc.name, offset, out, err)
+			}
+		}
+	}
+}
