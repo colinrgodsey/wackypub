@@ -894,6 +894,10 @@ func (fa *FolderAgent) checkColdStartCompaction(ctx context.Context, turns []*ge
 }
 
 func (fa *FolderAgent) compactForContinuation(ctx context.Context, yield func(string, error) bool) bool {
+	var overflow *ContextOverflowInfo
+	if fa.UsageTracker != nil {
+		overflow = fa.UsageTracker.Overflow
+	}
 	beforeTurns, err := ReadSessionTurns(fa.AgentDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: auto-continuation compaction error: %v\n", err)
@@ -906,10 +910,35 @@ func (fa *FolderAgent) compactForContinuation(ctx context.Context, yield func(st
 	if fa.UsageTracker != nil {
 		fa.UsageTracker.Reset()
 	}
-	compacted, err := CheckAndCompactSessionWithFallback(ctx, fa.AgentDir, fa.RuntimeConfig, fa.compactionAgentLoader(filepath.Dir(fa.AgentDir)), true, false, nil)
+	if overflow != nil {
+		if overflow.Budget <= 0 {
+			overflow.Budget = overflowSeedBudget(fa.RuntimeConfig, overflow)
+		}
+		ctx = context.WithValue(ctx, compactionOverflowKey{}, overflow)
+	}
+
+	var compacted bool
+	for attempt := 0; attempt < 3; attempt++ {
+		compacted, err = CheckAndCompactSessionWithFallback(ctx, fa.AgentDir, fa.RuntimeConfig, fa.compactionAgentLoader(filepath.Dir(fa.AgentDir)), true, false, nil)
+		if err != nil && overflow != nil {
+			if _, ok := detectContextOverflow(err); ok && attempt < 2 {
+				overflow.Budget /= 2
+				overflow.ForceStub = true
+				if overflow.Budget <= 0 {
+					overflow.Budget = 1
+				}
+				continue
+			}
+		}
+		break
+	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: auto-continuation compaction error: %v\n", err)
-		yield(fmt.Sprintf("\n\n[Auto-continuation aborted: session compaction error: %v - incomplete status.]", err), nil)
+		if overflow != nil {
+			yield("", contextOverflowRecoveryError(overflow, err))
+		} else {
+			fmt.Fprintf(os.Stderr, "Warning: auto-continuation compaction error: %v\n", err)
+			yield(fmt.Sprintf("\n\n[Auto-continuation aborted: session compaction error: %v - incomplete status.]", err), nil)
+		}
 		return false
 	}
 	afterTurns, err := ReadSessionTurns(fa.AgentDir)
@@ -922,27 +951,23 @@ func (fa *FolderAgent) compactForContinuation(ctx context.Context, yield func(st
 
 	hasReduction := len(afterTurns) < len(beforeTurns) || usedAfter < usedBefore
 	if !compacted || !hasReduction {
-		// Fail-safe abort: If a mid-turn bail occurs but compaction fails or produces no reduction,
-		// auto-continuation aborts with an incomplete status rather than re-tripping the context budget in an infinite loop.
-		// TODO(tasks/wackypub/compaction-warning-false-positive): this branch no longer
-		// has a dedicated end-to-end assertion. The D101 fixture that used to pin it
-		// turns out to reduce, just not enough to fit, so it now reports insufficiency.
-		// Rebuild a true no-reduction fixture when this branch is next touched.
-		fmt.Fprintf(os.Stderr, "Warning: auto-continuation compaction produced no reduction (session may exceed safe read limits)\n")
-		yield("\n\n[Auto-continuation aborted: session compaction produced no reduction - incomplete status.]", nil)
+		if overflow != nil {
+			yield("", contextOverflowRecoveryError(overflow, fmt.Errorf("compaction produced no reduction")))
+		} else {
+			fmt.Fprintf(os.Stderr, "Warning: auto-continuation compaction produced no reduction (session may exceed safe budget)\n")
+			yield("\n\n[Auto-continuation aborted: session compaction produced no reduction - incomplete status.]", nil)
+		}
 		return false
 	}
-	// The session shrank, but shrinking is not the goal: it has to fit. Comparing
-	// against the same budget the stop used is what makes "stopped" and "recovered"
-	// agree instead of contradicting each other on the next turn.
 	if fa.RuntimeConfig != nil {
 		budget := contextBudget(fa.RuntimeConfig.ContextWindow, fa.RuntimeConfig.MaxOutputReserve, resolveOverheadPct(fa.AgentDir))
-		// Guarded on a positive budget on purpose, unlike the stop sites: a zero
-		// budget there means compact immediately, but here it would refuse every
-		// continuation in a toy-sized window that has no real ceiling to miss.
 		if budget > 0 && usedAfter >= int64(budget) {
-			fmt.Fprintf(os.Stderr, "Warning: auto-continuation compaction left the session at %d tokens (measured by %s) against a %d token budget\n", usedAfter, sourceBefore, budget)
-			yield(fmt.Sprintf("\n\n[Auto-continuation aborted: compaction insufficient - session still at %d tokens against a %d token budget.]", usedAfter, budget), nil)
+			if overflow != nil {
+				yield("", contextOverflowRecoveryError(overflow, fmt.Errorf("compaction insufficient: session still at %d tokens", usedAfter)))
+			} else {
+				fmt.Fprintf(os.Stderr, "Warning: auto-continuation compaction left the session at %d tokens (measured by %s) above budget %d\n", usedAfter, sourceBefore, budget)
+				yield(fmt.Sprintf("\n\n[Auto-continuation aborted: compaction insufficient - session still at %d tokens against budget %d - incomplete status.]", usedAfter, budget), nil)
+			}
 			return false
 		}
 	}
@@ -1308,9 +1333,25 @@ func (fa *FolderAgent) generateTurnStreamWithGuard(ctx context.Context, resumabl
 
 			var deferredScratchpadIDs []string
 			var turnYieldedAny bool
+			var overflow *ContextOverflowInfo
 
 			for event, err := range r.Run(ctx, "user", fa.AgentID, nil, agent.RunConfig{}) {
 				if err != nil {
+					if info, ok := detectContextOverflow(err); ok {
+						currentTurns, readErr := ReadSessionTurns(fa.AgentDir)
+						if readErr == nil && fa.RuntimeConfig != nil {
+							info.Estimate = int64(EstimateTokens(currentTurns, fa.RuntimeConfig.PreserveThinking))
+						}
+						if fa.UsageTracker != nil {
+							fa.UsageTracker.Overflow = info
+							fa.UsageTracker.StoppedEarlyForCompaction = true
+							if info.ProviderTokens > 0 {
+								fa.UsageTracker.LastPromptTokens = int32(info.ProviderTokens)
+							}
+						}
+						overflow = info
+						break
+					}
 					if ctx.Err() != nil {
 						yield("", ctx.Err())
 					} else {
@@ -1352,7 +1393,7 @@ func (fa *FolderAgent) generateTurnStreamWithGuard(ctx context.Context, resumabl
 				return
 			}
 
-			if !turnYieldedAny {
+			if overflow == nil && !turnYieldedAny {
 				yield("", fmt.Errorf("received empty response from agent"))
 				return
 			}

@@ -324,6 +324,7 @@ type TurnUsageTracker struct {
 	LastTotalTokens           int32
 	LastUsageMetadata         *genai.GenerateContentResponseUsageMetadata
 	StoppedEarlyForCompaction bool
+	Overflow                  *ContextOverflowInfo
 	DisableAutoContinuation   bool
 	MaxToolTurnsHit           bool
 	TurnStartedAt             time.Time
@@ -358,6 +359,7 @@ func (t *TurnUsageTracker) Reset() {
 	t.LastTotalTokens = 0
 	t.LastUsageMetadata = nil
 	t.StoppedEarlyForCompaction = false
+	t.Overflow = nil
 	t.MaxToolTurnsHit = false
 	t.TurnStartedAt = time.Now()
 	t.ConsecutiveFailureSignature = ""

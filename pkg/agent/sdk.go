@@ -580,6 +580,11 @@ func (s *AgentSDK) runTurnWithRuntimeFallback(
 					break
 				}
 				if it.err != nil {
+					if _, ok := detectContextOverflow(it.err); ok {
+						terminalErr = it.err
+						yield("", it.err)
+						return
+					}
 					// A deadline that fired while the stream was winding down names the
 					// watchdog, not the raw context error, so the terminal state stays loud
 					// and backend-attributed.

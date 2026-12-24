@@ -587,6 +587,11 @@ func CheckAndCompactSessionWithFallback(ctx context.Context, agentDir string, ru
 	if len(turns) == 0 {
 		return false, nil
 	}
+	overflow, _ := ctx.Value(compactionOverflowKey{}).(*ContextOverflowInfo)
+	protectedStart := len(turns)
+	if overflow != nil {
+		protectedStart = overflowProtectedStart(turns)
+	}
 
 	var compactCfg *CompactConfig
 	if cfgOverride != nil {
@@ -692,6 +697,18 @@ func CheckAndCompactSessionWithFallback(ctx context.Context, agentDir string, ru
 		numToCompact++
 	}
 
+	if overflow != nil {
+		if protectedStart < len(turns) && numToCompact > protectedStart {
+			numToCompact = protectedStart
+		}
+		if numToCompact < 1 {
+			return fail("protect-unanswered", fmt.Errorf("no compactable turns without dropping unanswered messages"))
+		}
+		if err := shortenProtectedTurns(agentDir, turns, protectedStart, overflow); err != nil {
+			return fail("scratchpad", err)
+		}
+	}
+
 	compactTurns := turns[:numToCompact]
 	remainingTurns := turns[numToCompact:]
 
@@ -745,7 +762,20 @@ func CheckAndCompactSessionWithFallback(ctx context.Context, agentDir string, ru
 	// provider error.
 	if runtimeCfg != nil && runtimeCfg.ContextWindow > 0 {
 		maxSeedTokens := int(float64(runtimeCfg.ContextWindow) * compactionSeedTokenFraction)
+		if overflow != nil {
+			if overflow.Budget > 0 {
+				maxSeedTokens = overflow.Budget
+			} else {
+				maxSeedTokens = overflowSeedBudget(runtimeCfg, overflow)
+			}
+			if maxSeedTokens <= 0 {
+				maxSeedTokens = 1
+			}
+		}
 		seedContents = capSeedTokensForCompaction(seedContents, maxSeedTokens, preserveThinking)
+		if overflow != nil && overflow.Budget > 0 && (overflow.ForceStub || EstimateTokens(seedContents, preserveThinking) > overflow.Budget) {
+			seedContents = forceStubSeedForOverflow(seedContents, overflow.Budget)
+		}
 	}
 
 	// seedCompactionSession creates a fresh disposable session under sessionID and seeds it
