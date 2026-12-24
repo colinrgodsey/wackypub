@@ -300,8 +300,9 @@ apply to --listen only.`,
 			}
 			defer wsLis.Close()
 			if mcpServe {
-				mcpH = newMCPMount(holder, sdk)
+				mcpH = newMCPMount(holder, wsDir)
 				wsLis.mount(mcpPathPrefix, mcpH)
+				wsLis.mount(mcpExactPath, mcpH)
 			}
 			wsServer = grpc.NewServer(serverOpts...)
 		}
