@@ -898,15 +898,7 @@ func (fa *FolderAgent) compactForContinuation(ctx context.Context, yield func(st
 	if fa.UsageTracker != nil {
 		overflow = fa.UsageTracker.Overflow
 	}
-	beforeTurns, err := ReadSessionTurns(fa.AgentDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: auto-continuation compaction error: %v\n", err)
-		yield(fmt.Sprintf("\n\n[Auto-continuation aborted: failed to read session turns: %v - incomplete status.]", err), nil)
-		return false
-	}
 	preserveThinking := fa.RuntimeConfig != nil && fa.RuntimeConfig.PreserveThinking
-	usedBefore, sourceBefore := contextUsed(0, beforeTurns, preserveThinking)
-
 	if fa.UsageTracker != nil {
 		fa.UsageTracker.Reset()
 	}
@@ -917,64 +909,133 @@ func (fa *FolderAgent) compactForContinuation(ctx context.Context, yield func(st
 		ctx = context.WithValue(ctx, compactionOverflowKey{}, overflow)
 	}
 
-	var compacted bool
-	for attempt := 0; attempt < 3; attempt++ {
-		compacted, err = CheckAndCompactSessionWithFallback(ctx, fa.AgentDir, fa.RuntimeConfig, fa.compactionAgentLoader(filepath.Dir(fa.AgentDir)), true, false, nil)
-		if err != nil && overflow != nil {
-			if _, ok := detectContextOverflow(err); ok && attempt < 2 {
-				overflow.Budget /= 2
-				overflow.ForceStub = true
-				if floor := overflowSeedFloor(fa.RuntimeConfig); overflow.Budget < floor {
-					overflow.Budget = floor
-				}
-				continue
-			}
-		}
-		break
+	maxPasses := 1
+	if overflow != nil {
+		maxPasses = 8
 	}
-	if err != nil {
-		if overflow != nil {
-			yield("", contextOverflowRecoveryError(overflow, err))
-		} else {
-			fmt.Fprintf(os.Stderr, "Warning: auto-continuation compaction error: %v\n", err)
-			yield(fmt.Sprintf("\n\n[Auto-continuation aborted: session compaction error: %v - incomplete status.]", err), nil)
-		}
-		return false
-	}
-	afterTurns, err := ReadSessionTurns(fa.AgentDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: auto-continuation compaction error: %v\n", err)
-		yield(fmt.Sprintf("\n\n[Auto-continuation aborted: failed to read session turns: %v - incomplete status.]", err), nil)
-		return false
-	}
-	usedAfter, _ := contextUsed(0, afterTurns, preserveThinking)
+	initialTargetTurns := 0
+	totalArchivedTurns := 0
 
-	beforeNotices, beforeNoticeTokens := compactionNoticeAccounting(beforeTurns, preserveThinking)
-	afterNotices, afterNoticeTokens := compactionNoticeAccounting(afterTurns, preserveThinking)
-	hasReduction := len(afterTurns)-afterNotices < len(beforeTurns)-beforeNotices ||
-		usedAfter-afterNoticeTokens < usedBefore-beforeNoticeTokens
-	if !compacted || !hasReduction {
-		if overflow != nil {
-			yield("", contextOverflowRecoveryError(overflow, fmt.Errorf("compaction produced no reduction")))
-		} else {
-			fmt.Fprintf(os.Stderr, "Warning: auto-continuation compaction produced no reduction (session may exceed safe budget)\n")
-			yield("\n\n[Auto-continuation aborted: session compaction produced no reduction - incomplete status.]", nil)
+	for pass := 0; pass < maxPasses; pass++ {
+		if overflow != nil && pass > 0 {
+			// Carry forward the working budget and turn chunk size from the pass that
+			// just succeeded, while resetting per-pass retry byte/token floors so the
+			// next batch of turns is evaluated cleanly on its own.
+			if overflow.LastCompactedTurns > 0 {
+				overflow.MaxTurns = overflow.LastCompactedTurns
+			}
+			overflow.LastArchivedTokens = 0
+			overflow.LastSeedBytes = 0
 		}
-		return false
-	}
-	if fa.RuntimeConfig != nil {
-		budget := contextBudget(fa.RuntimeConfig.ContextWindow, fa.RuntimeConfig.MaxOutputReserve, resolveOverheadPct(fa.AgentDir))
-		if budget > 0 && usedAfter >= int64(budget) {
+		beforeTurns, err := ReadSessionTurns(fa.AgentDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: auto-continuation compaction error: %v\n", err)
+			yield(fmt.Sprintf("\n\n[Auto-continuation aborted: failed to read session turns: %v - incomplete status.]", err), nil)
+			return false
+		}
+		usedBefore, sourceBefore := contextUsed(0, beforeTurns, preserveThinking)
+
+		var compacted bool
+		maxAttempts := 1
+		if overflow != nil {
+			maxAttempts = 3
+		}
+		for attempt := 0; attempt < maxAttempts; attempt++ {
+			// Reset tracker before each compaction attempt so ModelCalls starts at 0
+			// and the mid-turn tool-loop budget check never hijacks a compaction retry.
+			if fa.UsageTracker != nil {
+				fa.UsageTracker.Reset()
+			}
+			compacted, err = CheckAndCompactSessionWithFallback(ctx, fa.AgentDir, fa.RuntimeConfig, fa.compactionAgentLoader(filepath.Dir(fa.AgentDir)), true, false, nil)
+			if err != nil && overflow != nil {
+				if _, ok := detectContextOverflow(err); ok && attempt+1 < maxAttempts {
+					nextBudget := overflow.Budget / 2
+					if overflow.LastArchivedTokens > 0 && overflow.LastArchivedTokens/2 < nextBudget {
+						nextBudget = overflow.LastArchivedTokens / 2
+					}
+					if nextBudget < 1 {
+						nextBudget = 1
+					}
+					overflow.Budget = nextBudget
+					continue
+				}
+			}
+			break
+		}
+		if err != nil {
 			if overflow != nil {
-				yield("", contextOverflowRecoveryError(overflow, fmt.Errorf("compaction insufficient: session still at %d tokens", usedAfter)))
+				yield("", contextOverflowRecoveryError(overflow, err))
 			} else {
-				fmt.Fprintf(os.Stderr, "Warning: auto-continuation compaction left the session at %d tokens (measured by %s) above budget %d\n", usedAfter, sourceBefore, budget)
-				yield(fmt.Sprintf("\n\n[Auto-continuation aborted: compaction insufficient - session still at %d tokens against budget %d - incomplete status.]", usedAfter, budget), nil)
+				fmt.Fprintf(os.Stderr, "Warning: auto-continuation compaction error: %v\n", err)
+				yield(fmt.Sprintf("\n\n[Auto-continuation aborted: session compaction error: %v - incomplete status.]", err), nil)
 			}
 			return false
 		}
+		afterTurns, err := ReadSessionTurns(fa.AgentDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: auto-continuation compaction error: %v\n", err)
+			yield(fmt.Sprintf("\n\n[Auto-continuation aborted: failed to read session turns: %v - incomplete status.]", err), nil)
+			return false
+		}
+		usedAfter, _ := contextUsed(0, afterTurns, preserveThinking)
+
+		beforeNotices, beforeNoticeTokens := compactionNoticeAccounting(beforeTurns, preserveThinking)
+		afterNotices, afterNoticeTokens := compactionNoticeAccounting(afterTurns, preserveThinking)
+		hasReduction := len(afterTurns)-afterNotices < len(beforeTurns)-beforeNotices ||
+			usedAfter-afterNoticeTokens < usedBefore-beforeNoticeTokens
+		if !compacted || !hasReduction {
+			if overflow != nil {
+				yield("", contextOverflowRecoveryError(overflow, fmt.Errorf("compaction produced no reduction")))
+			} else {
+				fmt.Fprintf(os.Stderr, "Warning: auto-continuation compaction produced no reduction (session may exceed safe budget)\n")
+				yield("\n\n[Auto-continuation aborted: session compaction produced no reduction - incomplete status.]", nil)
+			}
+			return false
+		}
+
+		if overflow != nil {
+			if pass == 0 && overflow.LastTargetTurns > 0 {
+				initialTargetTurns = overflow.LastTargetTurns
+			}
+			totalArchivedTurns += overflow.LastCompactedTurns
+		}
+
+		var budget int
+		if fa.RuntimeConfig != nil {
+			budget = contextBudget(fa.RuntimeConfig.ContextWindow, fa.RuntimeConfig.MaxOutputReserve, resolveOverheadPct(fa.AgentDir))
+		}
+		overBudget := budget > 0 && usedAfter >= int64(budget)
+		moreChunksNeeded := false
+		if overflow != nil && overflow.ShrunkTurns && initialTargetTurns > 0 && totalArchivedTurns < initialTargetTurns {
+			if nextProt := overflowProtectedStart(afterTurns); nextProt > 0 {
+				for _, t := range afterTurns[:nextProt] {
+					if t != nil && !isPersistentMemoryTurn(t) && !strings.Contains(ContentText(t), "<COMPACTION_NOTICE>") {
+						moreChunksNeeded = true
+						break
+					}
+				}
+			}
+		}
+
+		if overBudget || moreChunksNeeded {
+			if overflow != nil && pass+1 < maxPasses {
+				if nextProt := overflowProtectedStart(afterTurns); nextProt > 0 {
+					continue
+				}
+			}
+			if overBudget {
+				if overflow != nil {
+					yield("", contextOverflowRecoveryError(overflow, fmt.Errorf("compaction insufficient: session still at %d tokens", usedAfter)))
+				} else {
+					fmt.Fprintf(os.Stderr, "Warning: auto-continuation compaction left the session at %d tokens (measured by %s) above budget %d\n", usedAfter, sourceBefore, budget)
+					yield(fmt.Sprintf("\n\n[Auto-continuation aborted: compaction insufficient - session still at %d tokens against budget %d - incomplete status.]", usedAfter, budget), nil)
+				}
+				return false
+			}
+		}
+		return true
 	}
-	return true
+	return false
 }
 
 // autoContinuationBudgets returns the two D88 continuation budgets for this turn:
@@ -1338,9 +1399,15 @@ func (fa *FolderAgent) generateTurnStreamWithGuard(ctx context.Context, resumabl
 			var turnYieldedAny bool
 			var overflow *ContextOverflowInfo
 
-			for event, err := range r.Run(ctx, "user", fa.AgentID, nil, agent.RunConfig{}) {
+			capture := &providerErrorCapture{}
+			runCtx := context.WithValue(ctx, providerErrorCaptureKey{}, capture)
+			for event, err := range r.Run(runCtx, "user", fa.AgentID, nil, agent.RunConfig{}) {
 				if err != nil {
-					if info, ok := detectContextOverflow(err); ok {
+					info, overflowOK := detectContextOverflow(err)
+					if !overflowOK && capture != nil {
+						info, overflowOK = detectContextOverflowRaw(capture.raw(), capture.status())
+					}
+					if overflowOK {
 						currentTurns, readErr := ReadSessionTurns(fa.AgentDir)
 						if readErr == nil && fa.RuntimeConfig != nil {
 							info.Estimate = int64(EstimateTokens(currentTurns, fa.RuntimeConfig.PreserveThinking))
@@ -1357,6 +1424,10 @@ func (fa *FolderAgent) generateTurnStreamWithGuard(ctx context.Context, resumabl
 					}
 					if ctx.Err() != nil {
 						yield("", ctx.Err())
+					} else if reason := providerErrorReason(err); reason != "" {
+						yield("", fmt.Errorf("runner execution error: %s: %w", reason, err))
+					} else if reason := capture.reason(); reason != "" {
+						yield("", fmt.Errorf("runner execution error: %s: %w", reason, err))
 					} else {
 						yield("", fmt.Errorf("runner execution error: %w", err))
 					}
