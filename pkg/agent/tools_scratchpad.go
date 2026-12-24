@@ -121,6 +121,18 @@ func registerScratchpadTools(agentDir string, addTool func(tool.Tool)) error {
 		// Detect binary by content, not only by the .dat extension: an entry stored as .txt
 		// by an older bug must still never return binary bytes as text.
 		isBinContent, mimeType := DetectBinaryData(header)
+		if !isBinary && !isBinContent {
+			// The header alone cannot see binary bytes that appear later in the entry (text
+			// followed by a JPEG, for example). Sniff the complete entry before any text is
+			// returned.
+			data, readErr := os.ReadFile(filePath)
+			if readErr != nil {
+				return GetScratchpadResult{}, readErr
+			}
+			if isBinFull, mimeFull := DetectBinaryData(data); isBinFull {
+				isBinContent, mimeType = true, mimeFull
+			}
+		}
 		if isBinary || isBinContent {
 			var size int64
 			if info, statErr := os.Stat(filePath); statErr == nil {

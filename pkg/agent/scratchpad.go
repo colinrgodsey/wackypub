@@ -109,12 +109,17 @@ func DetectMediaType(data []byte) (bool, string) {
 // It extends the D48 heuristic with a filetype signature check so a known binary format is
 // caught even when its first bytes contain no control characters. Text returns text/plain.
 func DetectBinaryData(data []byte) (bool, string) {
-	if IsBinaryContent(data) {
-		_, mimeType := DetectMediaType(data)
-		return true, mimeType
-	}
+	// Signature first: a known binary format is binary even without control bytes.
 	if kind, err := filetype.Match(data); err == nil && kind != filetype.Unknown {
 		return true, kind.MIME.Value
+	}
+	// Then scan the COMPLETE payload for control bytes, not only the prefix: an entry that
+	// starts as text and turns into binary later (a wrongly stored .txt with a JPEG appended)
+	// must still never be returned as text.
+	for i := 0; i < len(data); i++ {
+		if data[i] <= 8 {
+			return true, "application/octet-stream"
+		}
 	}
 	return false, "text/plain"
 }

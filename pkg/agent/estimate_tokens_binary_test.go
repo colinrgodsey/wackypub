@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"google.golang.org/genai"
 )
@@ -63,11 +64,16 @@ func TestEstimateTokensLongBase64AboutOnePerChar(t *testing.T) {
 }
 
 func TestEstimateTokensReplacementCharacters(t *testing.T) {
-	// Replacement characters from a botched binary-to-text conversion.
+	// Replacement characters from a botched binary-to-text conversion. 2000 U+FFFD runes are
+	// 6000 bytes but must price at about 2000 tokens: one per rune, not one per byte.
 	junk := strings.Repeat("�", 2000)
 	got := EstimateTokens(turnsWithText(junk), false)
-	if got < len(junk)*9/10 {
-		t.Fatalf("replacement-char tokens = %d, want about one per char (%d bytes)", got, len(junk))
+	want := utf8.RuneCountInString(junk)
+	if want != 2000 {
+		t.Fatalf("test setup: rune count = %d", want)
+	}
+	if got < want*9/10 || got > want*11/10 {
+		t.Fatalf("replacement-char tokens = %d, want about %d (one per rune)", got, want)
 	}
 }
 
@@ -76,7 +82,7 @@ func TestEstimateTokensMixedTurn(t *testing.T) {
 	junk := strings.Repeat("�", 500)
 	turns := []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: prose}, {Text: junk}}}}
 	got := EstimateTokens(turns, false)
-	want := oldEstimate(prose) + len(junk)
+	want := oldEstimate(prose) + utf8.RuneCountInString(junk)
 	if got != want {
 		t.Fatalf("mixed tokens = %d, want %d", got, want)
 	}

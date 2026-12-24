@@ -135,3 +135,48 @@ func TestPNGDetectedAsImageToo(t *testing.T) {
 		t.Fatalf("png entry = %+v", entry)
 	}
 }
+
+func TestTextFollowedByJPEGNeverReturnsAsText(t *testing.T) {
+	dir := t.TempDir()
+	jpegBytes := testJPEGBytes(t)
+	spDir := filepath.Join(dir, ScratchpadDirName)
+	if err := os.MkdirAll(spDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The worst case for a header-only sniff: ordinary text first, JPEG bytes after it.
+	hybrid := append([]byte("ordinary text first, then binary: "), jpegBytes...)
+	path := filepath.Join(spDir, "wrg3-10-cli.txt")
+	if err := os.WriteFile(path, hybrid, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GetScratchpad(dir, "wrg3", nil, nil); err == nil ||
+		!strings.Contains(err.Error(), "cannot be read as text") {
+		t.Fatalf("GetScratchpad on hybrid entry = %v", err)
+	}
+	if _, err := SearchScratchpad(dir, "wrg3", "ordinary", nil, false, 0); err == nil ||
+		!strings.Contains(err.Error(), "cannot be read as text") {
+		t.Fatalf("SearchScratchpad on hybrid entry = %v", err)
+	}
+	if _, err := diffScratchpadEntriesInDir(dir, filepath.Base(dir), "wrg3", "wrg3"); err == nil ||
+		!strings.Contains(err.Error(), "cannot be read as text") {
+		t.Fatalf("diff on hybrid entry = %v", err)
+	}
+	// The binary path still returns the raw bytes.
+	data, _, err := GetScratchpadData(dir, filepath.Base(dir), "wrg3")
+	if err != nil {
+		t.Fatalf("read-data on hybrid entry: %v", err)
+	}
+	if !bytes.Equal(data, hybrid) {
+		t.Fatal("read-data bytes differ")
+	}
+}
+
+func TestDetectBinaryDataScansWholePayload(t *testing.T) {
+	if isBinary, _ := DetectBinaryData([]byte("plain text only")); isBinary {
+		t.Fatal("plain text misdetected")
+	}
+	hybrid := append([]byte("text "), 0x00, 0x01, 0x02)
+	if isBinary, mime := DetectBinaryData(hybrid); !isBinary || mime != "application/octet-stream" {
+		t.Fatalf("hybrid detection = %v %q", isBinary, mime)
+	}
+}

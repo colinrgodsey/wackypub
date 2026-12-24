@@ -545,7 +545,9 @@ func EstimateTokens(turns []*genai.Content, includeThinking bool) int {
 				return
 			}
 			if isMostlyUnreadable(s) {
-				unreadableChars += len(s)
+				// One token per CHARACTER, not per byte: 2000 U+FFFD runes are 6000 bytes but
+				// must price at about 2000 tokens.
+				unreadableChars += utf8.RuneCountInString(s)
 			} else {
 				chars += len(s)
 			}
