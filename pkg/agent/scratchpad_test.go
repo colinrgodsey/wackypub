@@ -1316,3 +1316,37 @@ func TestScratchpadSlugIDsAndLegacyCompat(t *testing.T) {
 		t.Errorf("read back legacy body %q, want %q", legacyVal, "legacy body")
 	}
 }
+
+// TestGetScratchpad_ContextWindowCapBoundary pins the exact edge of the 10% single-read cap:
+// at ContextWindow 8000 the cap is 800 estimated tokens, so 3203 chars (800 tokens) pass and
+// 3204 chars (801 tokens) fail with the single-read limit error.
+func TestGetScratchpad_ContextWindowCapBoundary(t *testing.T) {
+	agentDir := t.TempDir()
+
+	runtimeCfg := RuntimeConfig{ContextWindow: 8000}
+	cfgBytes, _ := json.Marshal(runtimeCfg)
+	if err := os.WriteFile(filepath.Join(agentDir, "runtime.json"), cfgBytes, 0644); err != nil {
+		t.Fatalf("failed to write runtime.json: %v", err)
+	}
+
+	// Just under: 3203 chars = 800 estimated tokens, exactly at the cap, must pass.
+	under := strings.Repeat("a", 3203)
+	entry, err := CreateScratchpad(agentDir, under, "test")
+	if err != nil {
+		t.Fatalf("CreateScratchpad under: %v", err)
+	}
+	if _, err := GetScratchpad(agentDir, entry.ID, nil, nil); err != nil {
+		t.Fatalf("3203 chars should pass the 800-token cap, got: %v", err)
+	}
+
+	// Just over: 3204 chars = 801 estimated tokens, must fail with the single-read limit error.
+	over := strings.Repeat("b", 3204)
+	entryOver, err := CreateScratchpad(agentDir, over, "test")
+	if err != nil {
+		t.Fatalf("CreateScratchpad over: %v", err)
+	}
+	_, err = GetScratchpad(agentDir, entryOver.ID, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "exceeds the single-read limit of 800 tokens (10% of 8000 contextWindow)") {
+		t.Fatalf("3204 chars should fail with the single-read limit error, got: %v", err)
+	}
+}
