@@ -280,6 +280,13 @@ func TestContextOverflowAlwaysRefusesLeavesSessionUnchanged(t *testing.T) {
 	defer srv.Close()
 	wsDir, agentID := writeOverflowAgent(t, srv.URL, 1000)
 	agentDir := filepath.Join(wsDir, agentID)
+	if err := WritePersistedTurns(agentDir, []PersistedTurn{
+		{Content: *genai.NewContentFromText("old question", "user"), Seq: 1},
+		{Content: *genai.NewContentFromText("old answer", "model"), Seq: 2},
+		{Content: *genai.NewContentFromText("new prompt", "user"), Seq: 3},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := WriteMemoryFile(agentDir, "original memory"); err != nil {
 		t.Fatal(err)
 	}
@@ -327,5 +334,192 @@ func TestContextOverflowOther400DoesNotCompact(t *testing.T) {
 	mu.Unlock()
 	if count != 1 {
 		t.Fatalf("other 400 triggered compaction; calls=%d", count)
+	}
+}
+
+func TestContextOverflowFreshUnansweredOnlyRecovers(t *testing.T) {
+	var mu sync.Mutex
+	callCount := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		callCount++
+		c := callCount
+		mu.Unlock()
+		switch c {
+		case 1:
+			overflowResponse(w, 1500)
+		case 2:
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"- fresh summary"},"finish_reason":"stop"}]}`)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"fresh unanswered recovered"},"finish_reason":"stop"}]}`)
+		}
+	}))
+	defer srv.Close()
+	wsDir, agentID := writeOverflowAgent(t, srv.URL, 1000000)
+	agentDir := filepath.Join(wsDir, agentID)
+	junk := strings.Repeat("x", 311000)
+	if err := WritePersistedTurns(agentDir, []PersistedTurn{{Content: *genai.NewContentFromText(junk, "user"), Seq: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	fa, err := LoadFolderAgent(wsDir, agentID, DefaultMaxToolTurns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := fa.GenerateTurn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(resp, "fresh unanswered recovered") {
+		t.Fatalf("unexpected response: %q", resp)
+	}
+	turns, err := ReadSessionTurns(agentDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sessionText string
+	for _, trn := range turns {
+		sessionText += ContentText(trn)
+	}
+	if strings.Contains(sessionText, junk) || !strings.Contains(sessionText, "chars cut; full text in scratchpad") {
+		t.Fatal("fresh unanswered turn was not shortened with scratchpad reference")
+	}
+}
+
+func TestContextOverflowStructuredFunctionResponseShortened(t *testing.T) {
+	var mu sync.Mutex
+	callCount := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		callCount++
+		c := callCount
+		mu.Unlock()
+		switch c {
+		case 1:
+			overflowResponse(w, 1500)
+		case 2:
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"- structured summary"},"finish_reason":"stop"}]}`)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"structured result recovered"},"finish_reason":"stop"}]}`)
+		}
+	}))
+	defer srv.Close()
+	wsDir, agentID := writeOverflowAgent(t, srv.URL, 1000000)
+	agentDir := filepath.Join(wsDir, agentID)
+	modelTurn := &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "call1", Name: "run_command", Args: map[string]any{}}}}}
+	responseTurn := &genai.Content{Role: "user", Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{ID: "call1", Name: "run_command", Response: map[string]any{"output": strings.Repeat("x", 311000)}}}}}
+	promptTurn := genai.NewContentFromText("next prompt", "user")
+	if err := WritePersistedTurns(agentDir, []PersistedTurn{
+		{Content: *modelTurn, Seq: 1},
+		{Content: *responseTurn, Seq: 2},
+		{Content: *promptTurn, Seq: 3},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fa, err := LoadFolderAgent(wsDir, agentID, DefaultMaxToolTurns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := fa.GenerateTurn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(resp, "structured result recovered") {
+		t.Fatalf("unexpected response: %q", resp)
+	}
+	turns, err := ReadSessionTurns(agentDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *genai.FunctionResponse
+	for _, trn := range turns {
+		for _, p := range trn.Parts {
+			if p != nil && p.FunctionResponse != nil {
+				found = p.FunctionResponse
+			}
+		}
+	}
+	if found == nil || found.Name != "run_command" || found.ID != "call1" {
+		t.Fatalf("function response name or ID changed: %+v", found)
+	}
+	id, _ := found.Response["scratchpad_id"].(string)
+	if id == "" || found.Response["cut_chars"] == nil || found.Response["truncated"] == nil {
+		t.Fatalf("structured response was not shortened with scratchpad metadata: %+v", found.Response)
+	}
+	text, err := GetScratchpad(agentDir, id, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, strings.Repeat("x", 1000)) {
+		t.Fatal("full structured response was not stored in scratchpad")
+	}
+}
+
+func TestContextOverflowBudgetStopSyntheticSummaryRejected(t *testing.T) {
+	var mu sync.Mutex
+	callCount := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		callCount++
+		c := callCount
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if c == 1 {
+			overflowResponse(w, 1500)
+			return
+		}
+		io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"[Accumulated tool context reached ~100 tokens (measured by estimate; exceeding 800 budget threshold for 1000 contextWindow) - stopping turn early to allow session compaction.]"},"finish_reason":"stop"}]}`)
+	}))
+	defer srv.Close()
+	wsDir, agentID := writeOverflowAgent(t, srv.URL, 1000)
+	agentDir := filepath.Join(wsDir, agentID)
+	if err := WritePersistedTurns(agentDir, []PersistedTurn{
+		{Content: *genai.NewContentFromText("old question", "user"), Seq: 1},
+		{Content: *genai.NewContentFromText("old answer", "model"), Seq: 2},
+		{Content: *genai.NewContentFromText("new prompt", "user"), Seq: 3},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteMemoryFile(agentDir, "original memory"); err != nil {
+		t.Fatal(err)
+	}
+	sessionPath := filepath.Join(agentDir, SessionFileName)
+	memoryPath := filepath.Join(agentDir, "MEMORY.md")
+	sessionBefore, _ := os.ReadFile(sessionPath)
+	memoryBefore, _ := os.ReadFile(memoryPath)
+	fa, err := LoadFolderAgent(wsDir, agentID, DefaultMaxToolTurns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = fa.GenerateTurn(context.Background())
+	if err == nil {
+		t.Fatal("expected budget-stop synthetic summary to be rejected")
+	}
+	sessionAfter, _ := os.ReadFile(sessionPath)
+	memoryAfter, _ := os.ReadFile(memoryPath)
+	if string(sessionBefore) != string(sessionAfter) || string(memoryBefore) != string(memoryAfter) {
+		t.Fatal("session or memory changed after rejected synthetic summary")
+	}
+}
+
+func TestCompactionNoticeAccountingOffsetsOneTurnRemoval(t *testing.T) {
+	before := []*genai.Content{
+		{Role: "user", Parts: []*genai.Part{{Text: "old turn one"}}},
+		{Role: "user", Parts: []*genai.Part{{Text: "old turn two"}}},
+	}
+	after := []*genai.Content{
+		{Role: "user", Parts: []*genai.Part{{Text: "<COMPACTION_NOTICE>\nsummary\n</COMPACTION_NOTICE>"}}},
+		{Role: "user", Parts: []*genai.Part{{Text: "new turn"}}},
+	}
+	beforeNotices, beforeNoticeTokens := compactionNoticeAccounting(before, false)
+	afterNotices, afterNoticeTokens := compactionNoticeAccounting(after, false)
+	usedBefore := int64(EstimateTokens(before, false))
+	usedAfter := int64(EstimateTokens(after, false))
+	hasReduction := len(after)-afterNotices < len(before)-beforeNotices || usedAfter-afterNoticeTokens < usedBefore-beforeNoticeTokens
+	if !hasReduction {
+		t.Fatal("compaction notice offset a one-turn removal and hid the reduction")
 	}
 }

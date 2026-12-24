@@ -924,8 +924,8 @@ func (fa *FolderAgent) compactForContinuation(ctx context.Context, yield func(st
 			if _, ok := detectContextOverflow(err); ok && attempt < 2 {
 				overflow.Budget /= 2
 				overflow.ForceStub = true
-				if overflow.Budget <= 0 {
-					overflow.Budget = 1
+				if floor := overflowSeedFloor(fa.RuntimeConfig); overflow.Budget < floor {
+					overflow.Budget = floor
 				}
 				continue
 			}
@@ -949,7 +949,10 @@ func (fa *FolderAgent) compactForContinuation(ctx context.Context, yield func(st
 	}
 	usedAfter, _ := contextUsed(0, afterTurns, preserveThinking)
 
-	hasReduction := len(afterTurns) < len(beforeTurns) || usedAfter < usedBefore
+	beforeNotices, beforeNoticeTokens := compactionNoticeAccounting(beforeTurns, preserveThinking)
+	afterNotices, afterNoticeTokens := compactionNoticeAccounting(afterTurns, preserveThinking)
+	hasReduction := len(afterTurns)-afterNotices < len(beforeTurns)-beforeNotices ||
+		usedAfter-afterNoticeTokens < usedBefore-beforeNoticeTokens
 	if !compacted || !hasReduction {
 		if overflow != nil {
 			yield("", contextOverflowRecoveryError(overflow, fmt.Errorf("compaction produced no reduction")))

@@ -130,6 +130,24 @@ func contextOverflowRecoveryError(info *ContextOverflowInfo, cause error) error 
 	return fmt.Errorf("context overflow recovery failed: %s", reason)
 }
 
+func overflowSeedFloor(runtimeCfg *RuntimeConfig) int {
+	if runtimeCfg == nil || runtimeCfg.ContextWindow <= 0 {
+		return 1
+	}
+	base := int(float64(runtimeCfg.ContextWindow) * compactionSeedTokenFraction)
+	floor := runtimeCfg.ContextWindow / 4
+	if floor < 32 {
+		floor = 32
+	}
+	if floor > base {
+		floor = base
+	}
+	if floor < 1 {
+		floor = 1
+	}
+	return floor
+}
+
 func overflowSeedBudget(runtimeCfg *RuntimeConfig, info *ContextOverflowInfo) int {
 	if runtimeCfg == nil || runtimeCfg.ContextWindow <= 0 {
 		return 0
@@ -142,7 +160,15 @@ func overflowSeedBudget(runtimeCfg *RuntimeConfig, info *ContextOverflowInfo) in
 	if ratio < 1 {
 		ratio = 1
 	}
-	return int(float64(base) / ratio)
+	budget := int(float64(base) / ratio)
+	floor := overflowSeedFloor(runtimeCfg)
+	if budget < floor {
+		budget = floor
+	}
+	if budget > base {
+		budget = base
+	}
+	return budget
 }
 
 const maxProtectedTurnChars = 200000
@@ -181,25 +207,72 @@ func shortenProtectedTurns(agentDir string, turns []*genai.Content, start int, i
 			continue
 		}
 		for j, p := range turns[i].Parts {
-			if p == nil || !isTextPart(p) || len(p.Text) <= maxProtectedTurnChars {
+			if p == nil {
 				continue
 			}
-			key := fmt.Sprintf("%d/%d", i, j)
-			id := info.Scratchpads[key]
-			if id == "" {
-				entry, err := CreateScratchpad(agentDir, p.Text, "context-overflow-recovery")
+			if isTextPart(p) {
+				if len(p.Text) <= maxProtectedTurnChars {
+					continue
+				}
+				id, err := protectedScratchpadID(agentDir, p.Text, fmt.Sprintf("%d/%d", i, j), info)
 				if err != nil {
 					return err
 				}
-				id = entry.ID
-				info.Scratchpads[key] = id
+				runes := []rune(p.Text)
+				head := string(runes[:1000])
+				tail := string(runes[len(runes)-1000:])
+				cut := len(runes) - 2000
+				p.Text = head + fmt.Sprintf("\n\n[... %d chars cut; full text in scratchpad %s ...]\n\n", cut, id) + tail
+				continue
 			}
-			runes := []rune(p.Text)
-			head := string(runes[:1000])
-			tail := string(runes[len(runes)-1000:])
-			cut := len(runes) - 2000
-			p.Text = head + fmt.Sprintf("\n\n[... %d chars cut; full text in scratchpad %s ...]\n\n", cut, id) + tail
+			if p.FunctionResponse != nil {
+				if err := shortenStructuredJSON(agentDir, &p.FunctionResponse.Response, "response", i, j, info); err != nil {
+					return err
+				}
+			}
+			if p.FunctionCall != nil {
+				if err := shortenStructuredJSON(agentDir, &p.FunctionCall.Args, "args", i, j, info); err != nil {
+					return err
+				}
+			}
 		}
+	}
+	return nil
+}
+
+func protectedScratchpadID(agentDir, text, key string, info *ContextOverflowInfo) (string, error) {
+	if id := info.Scratchpads[key]; id != "" {
+		return id, nil
+	}
+	entry, err := CreateScratchpad(agentDir, text, "context-overflow-recovery")
+	if err != nil {
+		return "", err
+	}
+	info.Scratchpads[key] = entry.ID
+	return entry.ID, nil
+}
+
+func shortenStructuredJSON(agentDir string, target *map[string]any, kind string, turn, part int, info *ContextOverflowInfo) error {
+	if target == nil || len(*target) == 0 {
+		return nil
+	}
+	data, err := json.Marshal(*target)
+	if err != nil || len(data) <= maxProtectedTurnChars {
+		return nil
+	}
+	key := fmt.Sprintf("%d/%d/%s", turn, part, kind)
+	id, err := protectedScratchpadID(agentDir, string(data), key, info)
+	if err != nil {
+		return err
+	}
+	runes := []rune(string(data))
+	head := string(runes[:1000])
+	tail := string(runes[len(runes)-1000:])
+	cut := len(runes) - 2000
+	*target = map[string]any{
+		"truncated":     head + fmt.Sprintf("\n\n[... %d chars cut; full text in scratchpad %s ...]\n\n", cut, id) + tail,
+		"scratchpad_id": id,
+		"cut_chars":     cut,
 	}
 	return nil
 }
@@ -227,4 +300,16 @@ func forceStubSeedForOverflow(turns []*genai.Content, maxTokens int) []*genai.Co
 		out[i] = &genai.Content{Role: t.Role, Parts: parts}
 	}
 	return out
+}
+
+func compactionNoticeAccounting(turns []*genai.Content, preserveThinking bool) (int, int64) {
+	count := 0
+	var tokens int64
+	for _, t := range turns {
+		if t != nil && strings.Contains(ContentText(t), "<COMPACTION_NOTICE>") {
+			count++
+			tokens += int64(EstimateTokens([]*genai.Content{t}, preserveThinking))
+		}
+	}
+	return count, tokens
 }

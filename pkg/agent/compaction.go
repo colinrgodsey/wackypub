@@ -58,13 +58,16 @@ func validateCompactionOutput(addendum string, isMajor bool) error {
 	if trimmed == "" {
 		return fmt.Errorf("empty output")
 	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "stopping turn early to allow session compaction") || strings.HasPrefix(lower, "[accumulated tool context reached") {
+		return fmt.Errorf("budget-stop synthetic response is not a compaction summary")
+	}
 	if !isMajor {
 		return nil
 	}
 	if len(trimmed) < minMajorOutputChars {
 		return fmt.Errorf("major-pass output is only %d character(s) (minimum %d) - too short to be a real consolidated document", len(trimmed), minMajorOutputChars)
 	}
-	lower := strings.ToLower(trimmed)
 	for _, prefix := range compactionRefusalPrefixes {
 		if strings.HasPrefix(lower, prefix) {
 			return fmt.Errorf("major-pass output looks like a refusal (starts with %q)", prefix)
@@ -701,9 +704,6 @@ func CheckAndCompactSessionWithFallback(ctx context.Context, agentDir string, ru
 		if protectedStart < len(turns) && numToCompact > protectedStart {
 			numToCompact = protectedStart
 		}
-		if numToCompact < 1 {
-			return fail("protect-unanswered", fmt.Errorf("no compactable turns without dropping unanswered messages"))
-		}
 		if err := shortenProtectedTurns(agentDir, turns, protectedStart, overflow); err != nil {
 			return fail("scratchpad", err)
 		}
@@ -769,7 +769,7 @@ func CheckAndCompactSessionWithFallback(ctx context.Context, agentDir string, ru
 				maxSeedTokens = overflowSeedBudget(runtimeCfg, overflow)
 			}
 			if maxSeedTokens <= 0 {
-				maxSeedTokens = 1
+				maxSeedTokens = overflowSeedFloor(runtimeCfg)
 			}
 		}
 		seedContents = capSeedTokensForCompaction(seedContents, maxSeedTokens, preserveThinking)
