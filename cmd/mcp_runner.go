@@ -3,9 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"sync"
-	"time"
 
 	adkAgent "github.com/colinrgodsey/wackypub/pkg/agent"
 	agentv1 "github.com/colinrgodsey/wackypub/pkg/agent/v1"
@@ -85,36 +83,16 @@ func newMCPRunner(sdk *adkAgent.AgentSDK, logf func(format string, args ...any))
 // as soon as the user turn is written (the lock is held), before the first
 // model chunk, so the message reads started while the model runs.
 func (r *mcpRunner) sdkGenerate(ctx context.Context, agentID, text string, seq int64, onLanded func()) error {
-	stream := adkAgent.NewInProcessStream[agentv1.AddAndGenerateTurnStreamResponse](ctx, 16)
+	streamCtx := adkAgent.WithTurnLandedCallback(ctx, onLanded)
+	stream := adkAgent.NewInProcessStream[agentv1.AddAndGenerateTurnStreamResponse](streamCtx, 16)
 	errCh := make(chan error, 1)
 	go func() {
 		defer stream.Close()
-		errCh <- r.sdk.AddAndGenerateTurnStream(&agentv1.AddAndGenerateTurnStreamRequest{
-			AgentId:     agentID,
-			UserMessage: text,
-		}, stream)
-	}()
-	go func() {
-		var lastSize int64 = -1
-		var lastMod time.Time
-		ticker := time.NewTicker(20 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-			size, mod := statSession(filepath.Join(r.sdk.WorkspaceDir, agentID, adkAgent.SessionFileName))
-			if size == lastSize && mod.Equal(lastMod) {
-				continue
-			}
-			lastSize, lastMod = size, mod
-			if res, err := r.sdk.ReadSession(context.Background(), &agentv1.ReadSessionRequest{AgentId: agentID, AfterSeq: seq}); err == nil && len(res.Turns) > 0 {
-				onLanded()
-				return
-			}
-		}
+		errCh <- r.sdk.AddAndGenerateTurnStream(
+			&agentv1.AddAndGenerateTurnStreamRequest{
+				AgentId:     agentID,
+				UserMessage: text,
+			}, stream)
 	}()
 	for range stream.Chunks() {
 		// Chunks land in the session; the tool response is the ack, not the turn.

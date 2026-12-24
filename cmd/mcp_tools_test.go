@@ -847,3 +847,48 @@ func TestMCPSlowModelCallReadsStarted(t *testing.T) {
 	close(fake.release)
 	waitForState(t, mount, "dranbo", ack.ID, mcpStateFinished, 5*time.Second)
 }
+
+// Another caller's turns landing while our message waits for the lock must not
+// mark it started or make cancel_turn target it.
+func TestMCPCancelIgnoresOtherCallersTurns(t *testing.T) {
+	fake := newFakeGenerate()
+	fake.holdLock = true
+	mount, srv, _, ws := mcpToolsServer(t, fake)
+	client := srv.Client()
+
+	ack := sendMessage(t, client, srv.URL, "_all_", "mcp-secret", map[string]any{"agent": "dranbo", "text": "waiting"})
+	<-fake.started // worker picked up the message, still waiting for the lock
+
+	appendModelTurn(t, ws, "dranbo", "other caller tool call")
+	appendModelTurn(t, ws, "dranbo", "other caller tool result")
+	appendModelTurn(t, ws, "dranbo", "other caller model turn")
+	if got := messageState(t, mount, "dranbo", ack.ID); got != mcpStateQueued {
+		t.Fatalf("other caller's turns marked our message %s", got)
+	}
+
+	status, body := callTool(t, client, srv.URL, "_all_", "mcp-secret", "cancel_turn", map[string]any{"agent": "dranbo"}, 9)
+	if status != 200 {
+		t.Fatalf("cancel_turn status %d body %s", status, body)
+	}
+	var res struct {
+		Canceled bool   `json:"canceled"`
+		Target   string `json:"target"`
+	}
+	if err := json.Unmarshal([]byte(callToolResult(t, body)), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Canceled || res.Target != "none" {
+		t.Fatalf("cancel targeted another caller's turn: %s", body)
+	}
+	if got := messageState(t, mount, "dranbo", ack.ID); got != mcpStateQueued {
+		t.Fatalf("cancel killed the waiting message: %s", got)
+	}
+
+	close(fake.lockRelease)
+	<-fake.started // our user turn landed now
+	if got := messageState(t, mount, "dranbo", ack.ID); got != mcpStateStarted {
+		t.Fatalf("message should be started after our turn lands, got %s", got)
+	}
+	close(fake.release)
+	waitForState(t, mount, "dranbo", ack.ID, mcpStateFinished, 5*time.Second)
+}
