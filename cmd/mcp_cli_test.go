@@ -219,7 +219,7 @@ func TestMCPCLIRunResultAndGuards(t *testing.T) {
 		t.Fatalf("stdout differs from direct command")
 	}
 
-	status, data = mcpCLICall(t, s, "/mcp/_all_", map[string]any{"args": []string{"agent", "context", "missing"}})
+	status, data = mcpCLICall(t, s, "/mcp/_all_", map[string]any{"args": []string{"--badflag"}})
 	if status != 200 {
 		t.Fatalf("failing command status %d", status)
 	}
