@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/colinrgodsey/wackypub/pkg/slug"
 	"github.com/h2non/filetype"
@@ -109,19 +110,56 @@ func DetectMediaType(data []byte) (bool, string) {
 // It extends the D48 heuristic with a filetype signature check so a known binary format is
 // caught even when its first bytes contain no control characters. Text returns text/plain.
 func DetectBinaryData(data []byte) (bool, string) {
-	// Signature first: a known binary format is binary even without control bytes.
+	// Binary is decided by the bytes themselves: a control byte anywhere in the payload, or
+	// invalid UTF-8. Valid UTF-8 without control bytes is text, whatever it starts with - an
+	// ordinary note that begins with "BM", "MZ", "ID3", "%PDF" or "GIF89a" is still a note.
+	isBinary := !utf8.Valid(data)
+	if !isBinary {
+		for i := 0; i < len(data); i++ {
+			if data[i] <= 8 {
+				isBinary = true
+				break
+			}
+		}
+	}
+	if !isBinary {
+		return false, "text/plain"
+	}
+	// Once the bytes say binary, the signature only names the type.
 	if kind, err := filetype.Match(data); err == nil && kind != filetype.Unknown {
 		return true, kind.MIME.Value
 	}
-	// Then scan the COMPLETE payload for control bytes, not only the prefix: an entry that
-	// starts as text and turns into binary later (a wrongly stored .txt with a JPEG appended)
-	// must still never be returned as text.
-	for i := 0; i < len(data); i++ {
-		if data[i] <= 8 {
-			return true, "application/octet-stream"
+	return true, "application/octet-stream"
+}
+
+// sniffScratchpadEntry reports whether a scratchpad entry's complete content is binary, the MIME
+// type to use, and the entry size in bytes. A .dat entry is binary by name; a .txt entry is
+// sniffed over its complete content so binary bytes appearing after a text prefix are still
+// caught before any text is returned.
+func sniffScratchpadEntry(filePath string, namedBinary bool) (bool, string, int64, error) {
+	header, err := ReadMediaHeader(filePath)
+	if err != nil {
+		return false, "", 0, err
+	}
+	isBinary, mimeType := DetectBinaryData(header)
+	// A .txt entry that looks like text in the header can still hide binary bytes later, and a
+	// .dat entry whose header is plain text (a PDF with a long text comment) cannot have its type
+	// named from the header either. Both need the complete entry.
+	needsFull := (!namedBinary && !isBinary) || (namedBinary && mimeType == "text/plain")
+	if needsFull {
+		data, err := os.ReadFile(filePath)
+		if err != nil {
+			return false, "", 0, err
+		}
+		if isBinaryFull, mimeFull := DetectBinaryData(data); isBinaryFull {
+			isBinary, mimeType = true, mimeFull
 		}
 	}
-	return false, "text/plain"
+	var size int64
+	if info, err := os.Stat(filePath); err == nil {
+		size = info.Size()
+	}
+	return namedBinary || isBinary, mimeType, size, nil
 }
 
 // binaryReadError describes why a scratchpad entry cannot be returned as text. Images are
@@ -579,9 +617,13 @@ func GetScratchpadData(agentDir, agentID, id string) ([]byte, string, error) {
 	}
 	mimeType := "text/plain"
 	if isBinary {
-		mimeType = "application/octet-stream"
-		if header, herr := ReadMediaHeader(path); herr == nil {
-			_, mimeType = DetectMediaType(header)
+		// Name the type from the complete entry: a PDF that starts with a long text comment has
+		// no binary bytes or signature in its first 262 bytes, so a header-only sniff cannot
+		// tell it apart from text.
+		if isBinData, detected := DetectBinaryData(data); isBinData {
+			mimeType = detected
+		} else {
+			mimeType = "application/octet-stream"
 		}
 	} else if isBinaryContent, detected := DetectBinaryData(data); isBinaryContent {
 		// The entry was stored as .txt but holds binary bytes; read-data is the binary path,
@@ -622,10 +664,10 @@ func ListScratchpads(agentDir string) ([]ScratchpadItem, int, int, error) {
 
 		mimeType := "text/plain"
 		if isBinary {
-			mimeType = "application/octet-stream"
-			header, err := ReadMediaHeader(filepath.Join(spDir, baseName))
-			if err == nil {
-				_, mimeType = DetectMediaType(header)
+			if _, detected, _, err := sniffScratchpadEntry(filepath.Join(spDir, baseName), true); err == nil {
+				mimeType = detected
+			} else {
+				mimeType = "application/octet-stream"
 			}
 		}
 
