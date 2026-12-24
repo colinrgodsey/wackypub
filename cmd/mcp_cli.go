@@ -79,6 +79,7 @@ func (c *mcpCLICapture) snapshot() ([]byte, int64, bool) {
 
 type mcpCLIRun struct {
 	id       string
+	scope    string
 	cmd      *exec.Cmd
 	stdout   *mcpCLICapture
 	stderr   *mcpCLICapture
@@ -222,6 +223,10 @@ func (r *mcpCLIRunner) pruneLocked(now time.Time) {
 }
 
 func (r *mcpCLIRunner) start(args []string, stdin []byte) (*mcpCLIRun, error) {
+	return r.startScoped(args, stdin, "*")
+}
+
+func (r *mcpCLIRunner) startScoped(args []string, stdin []byte, scope string) (*mcpCLIRun, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.pruneLocked(time.Now())
@@ -230,6 +235,7 @@ func (r *mcpCLIRunner) start(args []string, stdin []byte) (*mcpCLIRun, error) {
 	}
 	run := &mcpCLIRun{
 		id:     mcpCLINewID(),
+		scope:  scope,
 		stdout: &mcpCLICapture{limit: mcpCLIMaxCapture},
 		stderr: &mcpCLICapture{limit: mcpCLIStreamCap},
 		done:   make(chan struct{}),
@@ -419,6 +425,43 @@ func (m *mcpMount) finishCLI(ctx context.Context, run *mcpCLIRun, wait time.Dura
 	return res, nil, err
 }
 
+var mcpScopeAgentCommands = map[string]bool{
+	"prompt": true, "add": true, "add-media": true, "generate": true, "aside": true,
+	"cancel": true, "context": true, "read-session": true, "read-memory": true,
+}
+
+var mcpScopeScratchCommands = map[string]bool{
+	"create": true, "read": true, "read-data": true, "list": true, "search": true, "diff": true,
+}
+
+func mcpScopeDescription(scope mcpScope) string {
+	return fmt.Sprintf("Run the wackypub CLI limited to agents %s. Allowed: agent prompt/add/add-media/generate/aside/cancel/context/read-session/read-memory <id>; agent scratchpad create/read/read-data/list/search/diff <id>; version. This is not a security boundary.", scope.key)
+}
+
+func (s mcpScope) allows(args []string) error {
+	if s.all {
+		return nil
+	}
+	if len(args) > 0 && args[0] == "version" {
+		return nil
+	}
+	var id string
+	switch {
+	case len(args) >= 3 && args[0] == "agent" && mcpScopeAgentCommands[args[1]]:
+		id = args[2]
+	case len(args) >= 4 && args[0] == "agent" && args[1] == "scratchpad" && mcpScopeScratchCommands[args[2]]:
+		id = args[3]
+	default:
+		return fmt.Errorf("scoped address allows only agent prompt/add/add-media/generate/aside/cancel/context/read-session/read-memory <id> and agent scratchpad create/read/read-data/list/search/diff <id> for agents %s", s.key)
+	}
+	for _, agent := range s.agents {
+		if agent == id {
+			return nil
+		}
+	}
+	return fmt.Errorf("agent %q is not in scoped address %q", id, s.key)
+}
+
 func (m *mcpMount) wackypub(ctx context.Context, req *mcp.CallToolRequest, args mcpCLIArgs) (*mcp.CallToolResult, any, error) {
 	if audit, ok := ctx.Value(mcpAuditKey{}).(*mcpAudit); ok {
 		if len(args.Args) > 0 {
@@ -434,6 +477,7 @@ func (m *mcpMount) wackypub(ctx context.Context, req *mcp.CallToolRequest, args 
 	if wait > 80*time.Second {
 		wait = 80 * time.Second
 	}
+	scope, _ := ctx.Value(mcpScopeKey{}).(mcpScope)
 	if args.Run != "" {
 		if len(args.Args) > 0 || args.Stdin != "" || args.StdinBase64 != "" {
 			return nil, nil, fmt.Errorf("run cannot be combined with args, stdin or stdin_base64")
@@ -441,6 +485,9 @@ func (m *mcpMount) wackypub(ctx context.Context, req *mcp.CallToolRequest, args 
 		run := m.runner.get(args.Run)
 		if run == nil {
 			return nil, nil, fmt.Errorf("run %q not found", args.Run)
+		}
+		if run.scope != scope.key {
+			return nil, nil, fmt.Errorf("run %q belongs to a different MCP address", args.Run)
 		}
 		return m.finishCLI(ctx, run, wait)
 	}
@@ -453,6 +500,9 @@ func (m *mcpMount) wackypub(ctx context.Context, req *mcp.CallToolRequest, args 
 	if err := mcpCLIGuard(args.Args); err != nil {
 		return nil, nil, err
 	}
+	if err := scope.allows(args.Args); err != nil {
+		return nil, nil, err
+	}
 	var stdin []byte
 	if args.StdinBase64 != "" {
 		decoded, err := base64.StdEncoding.DecodeString(args.StdinBase64)
@@ -463,7 +513,7 @@ func (m *mcpMount) wackypub(ctx context.Context, req *mcp.CallToolRequest, args 
 	} else if args.Stdin != "" {
 		stdin = []byte(args.Stdin)
 	}
-	run, err := m.runner.start(args.Args, stdin)
+	run, err := m.runner.startScoped(args.Args, stdin, scope.key)
 	if err != nil {
 		return nil, nil, err
 	}

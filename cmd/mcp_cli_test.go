@@ -193,8 +193,21 @@ func TestMCPCLIListAndPaths(t *testing.T) {
 		t.Fatalf("_all_ status %d", status)
 	}
 	status, body = mcpCLIRequest(t, s.base+"/mcp/"+s.agentID, s.token, "tools/list", nil)
-	if status != 404 || !strings.Contains(body, "scoped MCP paths") {
+	if status != 200 {
 		t.Fatalf("scoped path status %d body %s", status, body)
+	}
+	data = mcpCLIData(t, body)
+	description := data["result"].(map[string]any)["tools"].([]any)[0].(map[string]any)["description"].(string)
+	for _, want := range []string{"args", "stdin", "wait_seconds", "run", s.agentID, "scratchpad"} {
+		if !strings.Contains(description, want) {
+			t.Fatalf("scoped description missing %q: %s", want, description)
+		}
+	}
+	for _, path := range []string{"/mcp/,", "/mcp/a/b", "/mcp/.."} {
+		status, _ = mcpCLIRequest(t, s.base+path, s.token, "tools/list", nil)
+		if status != 404 {
+			t.Fatalf("malformed address %s returned %d", path, status)
+		}
 	}
 }
 
@@ -604,4 +617,120 @@ func TestMCPCLIReadSessionLast(t *testing.T) {
 			t.Fatalf("unexpected turn seq: %+v", turn)
 		}
 	}
+}
+
+func cloneMCPAgent(t *testing.T, wsDir, src, dst string) {
+	t.Helper()
+	srcDir := filepath.Join(wsDir, src)
+	dstDir := filepath.Join(wsDir, dst)
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"AGENTS.md", "runtime.json"} {
+		data, err := os.ReadFile(filepath.Join(srcDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dstDir, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dstDir, adkAgent.AllowedAgentsFile), []byte(dst+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMCPCLIScope(t *testing.T) {
+	s := startMCPCLIServer(t, "answer", 0)
+	cloneMCPAgent(t, s.wsDir, s.agentID, "archon")
+	scopePath := "/mcp/" + s.agentID
+
+	_, data := mcpCLICall(t, s, scopePath, map[string]any{"args": []string{"agent", "prompt", s.agentID}, "stdin": "hello"})
+	var result map[string]any
+	if err := json.Unmarshal([]byte(mcpCLIResultText(t, data)), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result["exit_code"].(float64) != 0 {
+		t.Fatalf("scoped prompt failed: %+v", result)
+	}
+
+	_, data = mcpCLICall(t, s, scopePath, map[string]any{"args": []string{"agent", "read-session", s.agentID}})
+	if strings.Contains(mcpCLIResultText(t, data), "scoped address") {
+		t.Fatal("read-session was refused on its own scope")
+	}
+	_, data = mcpCLICall(t, s, scopePath, map[string]any{"args": []string{"agent", "cancel", s.agentID}})
+	if strings.Contains(mcpCLIResultText(t, data), "scoped address") {
+		t.Fatal("cancel was refused on its own scope")
+	}
+	_, data = mcpCLICall(t, s, scopePath, map[string]any{"args": []string{"agent", "scratchpad", "create", s.agentID, "hello"}})
+	if strings.Contains(mcpCLIResultText(t, data), "scoped address") {
+		t.Fatal("scratchpad create was refused on its own scope")
+	}
+
+	_, data = mcpCLICall(t, s, scopePath, map[string]any{"args": []string{"agent", "prompt", "archon"}, "stdin": "hello"})
+	if !strings.Contains(mcpCLIResultText(t, data), "not in scoped address") {
+		t.Fatal("archon was not refused on the single-agent scope")
+	}
+
+	combinedPath := "/mcp/" + s.agentID + ",archon"
+	for _, agent := range []string{s.agentID, "archon"} {
+		_, data = mcpCLICall(t, s, combinedPath, map[string]any{"args": []string{"agent", "prompt", agent}, "stdin": "hello"})
+		if err := json.Unmarshal([]byte(mcpCLIResultText(t, data)), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result["exit_code"].(float64) != 0 {
+			t.Fatalf("combined scope prompt for %s failed: %+v", agent, result)
+		}
+	}
+	_, data = mcpCLICall(t, s, combinedPath, map[string]any{"args": []string{"agent", "prompt", "other"}, "stdin": "hello"})
+	if !strings.Contains(mcpCLIResultText(t, data), "not in scoped address") {
+		t.Fatal("third agent was not refused on the combined scope")
+	}
+
+	for _, args := range [][]string{
+		{"agent", "compact", s.agentID},
+		{"agent", "spawn", s.agentID},
+		{"agent", "delete", s.agentID},
+		{"agent", "scratchpad", "delete", s.agentID, "x"},
+		{"workspace"},
+		{"agent", "prompt"},
+		{"agent", "prompt", "--async", "archon", "hi"},
+	} {
+		_, data = mcpCLICall(t, s, scopePath, map[string]any{"args": args})
+		text := mcpCLIResultText(t, data)
+		if !strings.Contains(text, "scoped address") && !strings.Contains(text, "not in scoped address") {
+			t.Fatalf("scoped guard did not refuse %v: %s", args, text)
+		}
+	}
+}
+
+func TestMCPCLIScopeRunIDs(t *testing.T) {
+	s := startMCPCLIServer(t, "delayed-answer", 3*time.Second)
+	scopePath := "/mcp/" + s.agentID
+	_, data := mcpCLICall(t, s, "/mcp/_all_", map[string]any{
+		"args": []string{"agent", "prompt", s.agentID}, "stdin": "hello", "wait_seconds": 1,
+	})
+	var result map[string]any
+	if err := json.Unmarshal([]byte(mcpCLIResultText(t, data)), &result); err != nil {
+		t.Fatal(err)
+	}
+	allRun := result["run"].(string)
+	_, data = mcpCLICall(t, s, scopePath, map[string]any{"run": allRun, "wait_seconds": 1})
+	if !strings.Contains(mcpCLIResultText(t, data), "different MCP address") {
+		t.Fatal("scoped address resumed an all-address run")
+	}
+
+	_, data = mcpCLICall(t, s, scopePath, map[string]any{
+		"args": []string{"agent", "prompt", s.agentID}, "stdin": "hello", "wait_seconds": 1,
+	})
+	if err := json.Unmarshal([]byte(mcpCLIResultText(t, data)), &result); err != nil {
+		t.Fatal(err)
+	}
+	scopedRun := result["run"].(string)
+	_, data = mcpCLICall(t, s, "/mcp/_all_", map[string]any{"run": scopedRun, "wait_seconds": 1})
+	if !strings.Contains(mcpCLIResultText(t, data), "different MCP address") {
+		t.Fatal("all address resumed a scoped run")
+	}
+	mcpCLICall(t, s, "/mcp/_all_", map[string]any{"run": allRun, "wait_seconds": 10})
+	mcpCLICall(t, s, scopePath, map[string]any{"run": scopedRun, "wait_seconds": 10})
 }
