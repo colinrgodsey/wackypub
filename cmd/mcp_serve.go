@@ -74,6 +74,7 @@ func newMCPMount(holder *tokensHolder, sdk *adkAgent.AgentSDK) *mcpMount {
 	m.inner = mcp.NewStreamableHTTPHandler(m.serverForRequest, &mcp.StreamableHTTPOptions{
 		DisableLocalhostProtection: true,
 		Stateless:                  true,
+		MaxRequestBodyBytes:        mcpMaxRequestBodyBytes,
 	})
 	return m
 }
@@ -200,6 +201,19 @@ func (m *mcpMount) serverForRequest(r *http.Request) *mcp.Server {
 		Name:        "cancel_turn",
 		Description: "Cancel the agent's in-flight turn.",
 	}, m.cancelTurn(scope, valid))
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "read_scratchpad",
+		Description: "Read a scratchpad entry in the endpoint's path scope. Text is returned as text capped at 32 KiB per call with offset pagination, even for one very long line. Images return MCP image content scaled to at most 1568 px and about 700 KB, with original type and size. Other binary entries return only type and size.",
+	}, m.readScratchpad(scope, valid))
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "search_scratchpad",
+		Description: "Search a scratchpad entry in the endpoint's path scope using the CLI matching rules. Output is capped and truncated is set when matches were cut.",
+	}, m.searchScratchpad(scope, valid))
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "create_scratchpad",
+		Description: "Create a scratchpad entry in the endpoint's path scope. Exactly one of text or image_base64 is required. Text is stored verbatim without macro expansion. Images are verified from their bytes and limited to the 10 MB media cap. Returns id, type and size.",
+	}, m.createScratchpad(scope, valid))
+
 	return server
 }
 

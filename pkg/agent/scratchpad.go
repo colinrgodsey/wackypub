@@ -295,6 +295,12 @@ func createScratchpadRaw(agentDir string, text string, createdBy string) (*Scrat
 	}, nil
 }
 
+// CreateScratchpadExact stores text verbatim without expanding scratchpad macros.
+// MCP callers use this so message text can never read files or other scratchpads.
+func CreateScratchpadExact(agentDir string, text string, createdBy string) (*ScratchpadEntry, error) {
+	return createScratchpadRaw(agentDir, text, createdBy)
+}
+
 // CreateScratchpad creates a new text scratchpad entry in <agentDir>/scratchpad/<id>-<lines>-<createdBy>.txt
 // according to D30/D39.
 // Automatically expands inline <SCRATCHPAD_DATA id="X" ... /> macros before storing per D90.
@@ -541,6 +547,38 @@ func GetScratchpadData(agentDir, agentID, id string) ([]byte, string, error) {
 		}
 	}
 	return data, mimeType, nil
+}
+
+// ScratchpadRawData is an uncapped raw scratchpad read for protocol adapters that impose their own caps.
+type ScratchpadRawData struct {
+	Data     []byte
+	MIMEType string
+	IsBinary bool
+	Size     int64
+}
+
+// ReadScratchpadRawData returns the complete raw entry without the GetScratchpadData size cap.
+func ReadScratchpadRawData(agentDir, id string) (*ScratchpadRawData, error) {
+	path, _, isBinary, err := findScratchpadFile(agentDir, id)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to stat scratchpad entry: %w", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read scratchpad entry: %w", err)
+	}
+	mimeType := "text/plain"
+	if isBinary {
+		mimeType = "application/octet-stream"
+		if header, herr := ReadMediaHeader(path); herr == nil {
+			_, mimeType = DetectMediaType(header)
+		}
+	}
+	return &ScratchpadRawData{Data: data, MIMEType: mimeType, IsBinary: isBinary, Size: info.Size()}, nil
 }
 
 // ListScratchpads returns metadata items for all live entries in <agentDir>/scratchpad/ ordered by mtime ascending.
