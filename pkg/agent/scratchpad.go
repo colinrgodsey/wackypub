@@ -105,6 +105,30 @@ func DetectMediaType(data []byte) (bool, string) {
 	return false, "text/plain"
 }
 
+// DetectBinaryData reports whether data is binary by its bytes, and the MIME type to use.
+// It extends the D48 heuristic with a filetype signature check so a known binary format is
+// caught even when its first bytes contain no control characters. Text returns text/plain.
+func DetectBinaryData(data []byte) (bool, string) {
+	if IsBinaryContent(data) {
+		_, mimeType := DetectMediaType(data)
+		return true, mimeType
+	}
+	if kind, err := filetype.Match(data); err == nil && kind != filetype.Unknown {
+		return true, kind.MIME.Value
+	}
+	return false, "text/plain"
+}
+
+// binaryReadError describes why a scratchpad entry cannot be returned as text. Images are
+// named so callers can route them through the normal image path; other binary data reports
+// its type and size. The raw bytes are only available through the read-data path.
+func binaryReadError(id string, mimeType string, size int) error {
+	if strings.HasPrefix(mimeType, "image/") {
+		return fmt.Errorf("scratchpad entry %q is image data (%s, %d bytes) and cannot be read as text; use read-data or get_scratchpad's image path", id, mimeType, size)
+	}
+	return fmt.Errorf("scratchpad entry %q is binary data (%s, %d bytes) and cannot be read as text; use read-data to fetch the raw bytes", id, mimeType, size)
+}
+
 // CountLines counts the number of lines in text according to D39.
 // Matches TailFile's convention: splits on \n, drops trailing empty segment if text ends in \n.
 func CountLines(text string) int {
@@ -301,6 +325,15 @@ func createScratchpadRaw(agentDir string, text string, createdBy string) (*Scrat
 // Atomic and collision-safe across separate OS processes via O_CREATE|O_EXCL.
 // Automatically evicts the entry with the oldest mtime when live entries exceed cap (300).
 func CreateScratchpad(agentDir string, text string, createdBy string) (*ScratchpadEntry, error) {
+	if createdBy == "" {
+		createdBy = "create_scratchpad"
+	}
+	// Binary input is detected by its bytes, not by the entry extension, so a JPEG piped to
+	// `agent scratchpad create` is stored as a binary entry with the right type instead of a
+	// .txt file full of raw bytes. Macros are a text feature and are not expanded here.
+	if isBinary, mimeType := DetectBinaryData([]byte(text)); isBinary {
+		return CreateBinaryScratchpad(agentDir, []byte(text), createdBy, mimeType)
+	}
 	expandedText, warnings, err := ExpandScratchpadMacros(agentDir, text)
 	if err != nil {
 		return nil, fmt.Errorf("failed to expand scratchpad macros: %w", err)
@@ -437,6 +470,12 @@ func readScratchpadRaw(agentDir string, id string, skipLines *int, numLines *int
 		return "", fmt.Errorf("failed to read scratchpad entry %q: %w", id, err)
 	}
 
+	// An entry stored as .txt can still hold binary bytes (an older bug stored piped images
+	// that way). Sniff the content so binary never leaves this function as text.
+	if isBinary, mimeType := DetectBinaryData(data); isBinary {
+		return "", binaryReadError(id, mimeType, len(data))
+	}
+
 	lines := strings.Split(string(data), "\n")
 	start := 0
 	if skipLines != nil && *skipLines > 0 {
@@ -539,6 +578,10 @@ func GetScratchpadData(agentDir, agentID, id string) ([]byte, string, error) {
 		if header, herr := ReadMediaHeader(path); herr == nil {
 			_, mimeType = DetectMediaType(header)
 		}
+	} else if isBinaryContent, detected := DetectBinaryData(data); isBinaryContent {
+		// The entry was stored as .txt but holds binary bytes; read-data is the binary path,
+		// so report the detected type instead of claiming text/plain.
+		mimeType = detected
 	}
 	return data, mimeType, nil
 }
@@ -751,6 +794,10 @@ func SearchScratchpad(agentDir string, id string, query string, caseSensitive *b
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read scratchpad entry %q: %w", id, err)
+	}
+
+	if isBinary, mimeType := DetectBinaryData(data); isBinary {
+		return nil, binaryReadError(id, mimeType, len(data))
 	}
 
 	lines := strings.Split(string(data), "\n")

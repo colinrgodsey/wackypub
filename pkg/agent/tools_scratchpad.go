@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -113,12 +114,18 @@ func registerScratchpadTools(agentDir string, addTool func(tool.Tool)) error {
 			return GetScratchpadResult{}, err
 		}
 
-		if isBinary {
-			header, err := ReadMediaHeader(filePath)
-			if err != nil {
-				return GetScratchpadResult{}, err
+		header, err := ReadMediaHeader(filePath)
+		if err != nil {
+			return GetScratchpadResult{}, err
+		}
+		// Detect binary by content, not only by the .dat extension: an entry stored as .txt
+		// by an older bug must still never return binary bytes as text.
+		isBinContent, mimeType := DetectBinaryData(header)
+		if isBinary || isBinContent {
+			var size int64
+			if info, statErr := os.Stat(filePath); statErr == nil {
+				size = info.Size()
 			}
-			_, mimeType := DetectMediaType(header)
 
 			// Gating: only defer if image support is enabled on runtime config
 			runtimeCfg := loadRuntimeCfgForGating(agentDir)
@@ -130,7 +137,7 @@ func registerScratchpadTools(agentDir string, addTool func(tool.Tool)) error {
 				}, nil
 			}
 
-			return GetScratchpadResult{}, fmt.Errorf("scratchpad entry %q is binary data (%s) and cannot be read as text", args.ID, mimeType)
+			return GetScratchpadResult{}, binaryReadError(args.ID, mimeType, int(size))
 		}
 
 		out, err := GetScratchpad(agentDir, args.ID, args.SkipLines, args.NumLines)

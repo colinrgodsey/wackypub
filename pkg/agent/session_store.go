@@ -473,6 +473,63 @@ func ContentText(c *genai.Content) string {
 // Thought-marked part text is counted too, since it's actually replayed to
 // the model on every subsequent request for backends that preserve thinking.
 // Accounts for text, tool calls, tool responses, and inline images.
+// isBase64Byte reports whether b can appear in a base64 run.
+func isBase64Byte(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '+' || b == '/' || b == '='
+}
+
+// isMostlyUnreadable reports whether text is mostly not readable: invalid UTF-8, replacement
+// characters, or long base64 runs. Providers tokenize such payloads at roughly one token per
+// character, not four, so EstimateTokens must price them accordingly. Normal prose and code
+// never trip these thresholds and keep the traditional estimate.
+func isMostlyUnreadable(s string) bool {
+	if s == "" {
+		return false
+	}
+	n := len(s)
+	// Long base64 runs: a payload that is mostly base64 is binary data wearing text clothes.
+	// Repetitive runs of one or a few characters (a ruler of Xs, a hex dump of zeroes) are not
+	// encoded binary and providers tokenize them efficiently, so a run only counts when it uses
+	// a diverse alphabet the way real base64 does.
+	base64Chars := 0
+	for i := 0; i < n; {
+		if isBase64Byte(s[i]) {
+			j := i
+			var seen [256]bool
+			distinct := 0
+			for j < n && isBase64Byte(s[j]) {
+				if !seen[s[j]] {
+					seen[s[j]] = true
+					distinct++
+				}
+				j++
+			}
+			if j-i >= 128 && distinct >= 16 {
+				base64Chars += j - i
+			}
+			i = j
+		} else {
+			i++
+		}
+	}
+	if n >= 256 && base64Chars*2 >= n {
+		return true
+	}
+	// Invalid UTF-8 bytes and replacement characters.
+	runes := 0
+	bad := 0
+	rest := s
+	for len(rest) > 0 {
+		r, size := utf8.DecodeRuneInString(rest)
+		runes++
+		if r == utf8.RuneError {
+			bad++
+		}
+		rest = rest[size:]
+	}
+	return runes > 0 && bad*2 >= runes
+}
+
 func EstimateTokens(turns []*genai.Content, includeThinking bool) int {
 	totalTokens := 0
 	for _, t := range turns {
@@ -480,31 +537,44 @@ func EstimateTokens(turns []*genai.Content, includeThinking bool) int {
 			continue
 		}
 		chars := 0
+		unreadableChars := 0
+		// addText keeps the traditional four-characters-per-token estimate for readable text
+		// and prices mostly unreadable text at one token per character.
+		addText := func(s string) {
+			if s == "" {
+				return
+			}
+			if isMostlyUnreadable(s) {
+				unreadableChars += len(s)
+			} else {
+				chars += len(s)
+			}
+		}
 		for _, p := range t.Parts {
 			if p == nil {
 				continue
 			}
 			if p.Text != "" {
 				if includeThinking || !p.Thought {
-					chars += len(p.Text)
+					addText(p.Text)
 				}
 			}
 			if p.FunctionCall != nil {
-				chars += len(p.FunctionCall.Name)
+				addText(p.FunctionCall.Name)
 				if p.FunctionCall.Args != nil {
 					// re-marshalling a value read straight back off a persisted turn, so
 					// unsupported types cannot reach here and a failure is not reachable.
 					b, _ := json.Marshal(p.FunctionCall.Args)
-					chars += len(b)
+					addText(string(b))
 				}
 			}
 			if p.FunctionResponse != nil {
-				chars += len(p.FunctionResponse.Name)
+				addText(p.FunctionResponse.Name)
 				if p.FunctionResponse.Response != nil {
 					// re-marshalling a value read straight back off a persisted turn, so
 					// unsupported types cannot reach here and a failure is not reachable.
 					b, _ := json.Marshal(p.FunctionResponse.Response)
-					chars += len(b)
+					addText(string(b))
 				}
 			}
 			if p.InlineData != nil && len(p.InlineData.Data) > 0 {
@@ -516,6 +586,7 @@ func EstimateTokens(turns []*genai.Content, includeThinking bool) int {
 		if chars > 0 {
 			totalTokens += (chars + 3) / 4
 		}
+		totalTokens += unreadableChars
 	}
 	return totalTokens
 }
