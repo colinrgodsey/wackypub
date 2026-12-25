@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/colinrgodsey/wackypub/pkg/slug"
 	"github.com/h2non/filetype"
@@ -103,6 +104,63 @@ func DetectMediaType(data []byte) (bool, string) {
 		return true, "application/octet-stream"
 	}
 	return false, "text/plain"
+}
+
+// DetectBinaryData reports whether data is binary by its bytes, and the MIME type to use.
+// It extends the D48 heuristic with a filetype signature check so a known binary format is
+// caught even when its first bytes contain no control characters. Text returns text/plain.
+func DetectBinaryData(data []byte) (bool, string) {
+	// Binary is decided by the bytes themselves: a control byte anywhere in the payload, or
+	// invalid UTF-8. Valid UTF-8 without control bytes is text, whatever it starts with - an
+	// ordinary note that begins with "BM", "MZ", "ID3", "%PDF" or "GIF89a" is still a note.
+	isBinary := !utf8.Valid(data)
+	if !isBinary {
+		for i := 0; i < len(data); i++ {
+			if data[i] <= 8 {
+				isBinary = true
+				break
+			}
+		}
+	}
+	if !isBinary {
+		return false, "text/plain"
+	}
+	// Once the bytes say binary, the signature only names the type.
+	if kind, err := filetype.Match(data); err == nil && kind != filetype.Unknown {
+		return true, kind.MIME.Value
+	}
+	return true, "application/octet-stream"
+}
+
+// sniffScratchpadEntry reports whether a scratchpad entry's complete content is binary, the MIME
+// type to use, and the entry size in bytes. A .dat entry is binary by name; a .txt entry is
+// sniffed over its complete content so binary bytes appearing after a text prefix are still
+// caught before any text is returned.
+func sniffScratchpadEntry(filePath string, namedBinary bool) (bool, string, int64, error) {
+	// Decide on the complete content only, exactly as CreateScratchpad and readScratchpadRaw do.
+	// A header-only check saves nothing here - text entries are read in full anyway - and it is
+	// actively wrong: a multi-byte character cut by the 262-byte header edge makes valid UTF-8
+	// text look like invalid UTF-8 and reports an ordinary note as binary.
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return false, "", 0, err
+	}
+	isBinary, mimeType := DetectBinaryData(data)
+	var size int64
+	if info, err := os.Stat(filePath); err == nil {
+		size = info.Size()
+	}
+	return namedBinary || isBinary, mimeType, size, nil
+}
+
+// binaryReadError describes why a scratchpad entry cannot be returned as text. Images are
+// named so callers can route them through the normal image path; other binary data reports
+// its type and size. The raw bytes are only available through the read-data path.
+func binaryReadError(id string, mimeType string, size int) error {
+	if strings.HasPrefix(mimeType, "image/") {
+		return fmt.Errorf("scratchpad entry %q is image data (%s, %d bytes) and cannot be read as text; use read-data or get_scratchpad's image path", id, mimeType, size)
+	}
+	return fmt.Errorf("scratchpad entry %q is binary data (%s, %d bytes) and cannot be read as text; use read-data to fetch the raw bytes", id, mimeType, size)
 }
 
 // CountLines counts the number of lines in text according to D39.
@@ -301,6 +359,15 @@ func createScratchpadRaw(agentDir string, text string, createdBy string) (*Scrat
 // Atomic and collision-safe across separate OS processes via O_CREATE|O_EXCL.
 // Automatically evicts the entry with the oldest mtime when live entries exceed cap (300).
 func CreateScratchpad(agentDir string, text string, createdBy string) (*ScratchpadEntry, error) {
+	if createdBy == "" {
+		createdBy = "create_scratchpad"
+	}
+	// Binary input is detected by its bytes, not by the entry extension, so a JPEG piped to
+	// `agent scratchpad create` is stored as a binary entry with the right type instead of a
+	// .txt file full of raw bytes. Macros are a text feature and are not expanded here.
+	if isBinary, mimeType := DetectBinaryData([]byte(text)); isBinary {
+		return CreateBinaryScratchpad(agentDir, []byte(text), createdBy, mimeType)
+	}
 	expandedText, warnings, err := ExpandScratchpadMacros(agentDir, text)
 	if err != nil {
 		return nil, fmt.Errorf("failed to expand scratchpad macros: %w", err)
@@ -437,6 +504,12 @@ func readScratchpadRaw(agentDir string, id string, skipLines *int, numLines *int
 		return "", fmt.Errorf("failed to read scratchpad entry %q: %w", id, err)
 	}
 
+	// An entry stored as .txt can still hold binary bytes (an older bug stored piped images
+	// that way). Sniff the content so binary never leaves this function as text.
+	if isBinary, mimeType := DetectBinaryData(data); isBinary {
+		return "", binaryReadError(id, mimeType, len(data))
+	}
+
 	lines := strings.Split(string(data), "\n")
 	start := 0
 	if skipLines != nil && *skipLines > 0 {
@@ -535,10 +608,18 @@ func GetScratchpadData(agentDir, agentID, id string) ([]byte, string, error) {
 	}
 	mimeType := "text/plain"
 	if isBinary {
-		mimeType = "application/octet-stream"
-		if header, herr := ReadMediaHeader(path); herr == nil {
-			_, mimeType = DetectMediaType(header)
+		// Name the type from the complete entry: a PDF that starts with a long text comment has
+		// no binary bytes or signature in its first 262 bytes, so a header-only sniff cannot
+		// tell it apart from text.
+		if isBinData, detected := DetectBinaryData(data); isBinData {
+			mimeType = detected
+		} else {
+			mimeType = "application/octet-stream"
 		}
+	} else if isBinaryContent, detected := DetectBinaryData(data); isBinaryContent {
+		// The entry was stored as .txt but holds binary bytes; read-data is the binary path,
+		// so report the detected type instead of claiming text/plain.
+		mimeType = detected
 	}
 	return data, mimeType, nil
 }
@@ -574,10 +655,10 @@ func ListScratchpads(agentDir string) ([]ScratchpadItem, int, int, error) {
 
 		mimeType := "text/plain"
 		if isBinary {
-			mimeType = "application/octet-stream"
-			header, err := ReadMediaHeader(filepath.Join(spDir, baseName))
-			if err == nil {
-				_, mimeType = DetectMediaType(header)
+			if _, detected, _, err := sniffScratchpadEntry(filepath.Join(spDir, baseName), true); err == nil {
+				mimeType = detected
+			} else {
+				mimeType = "application/octet-stream"
 			}
 		}
 
@@ -751,6 +832,10 @@ func SearchScratchpad(agentDir string, id string, query string, caseSensitive *b
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read scratchpad entry %q: %w", id, err)
+	}
+
+	if isBinary, mimeType := DetectBinaryData(data); isBinary {
+		return nil, binaryReadError(id, mimeType, len(data))
 	}
 
 	lines := strings.Split(string(data), "\n")

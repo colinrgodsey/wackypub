@@ -1205,20 +1205,36 @@ Atomic and collision-safe across processes. Automatically evicts the entry with 
 			content = messageFlag
 		}
 
+		var binData []byte
+		var binMime string
 		if content == "" {
 			if stdinIsPipe() {
 				reader := bufio.NewReader(os.Stdin)
 				bytesInput, err := io.ReadAll(reader)
 				if err == nil {
-					content = string(bytesInput)
+					// Detect binary input by its bytes so a piped JPEG is stored as a binary
+					// entry with the right type instead of a .txt file of raw bytes.
+					if isBinary, mimeType := adkAgent.DetectBinaryData(bytesInput); isBinary {
+						binData, binMime = bytesInput, mimeType
+					} else {
+						content = string(bytesInput)
+					}
 				}
+			}
+		}
+		// Arguments and flags arrive as strings too; a binary payload passed that way is
+		// still binary and must travel in the data field, not the text field.
+		if binData == nil && content != "" {
+			if isBinary, mimeType := adkAgent.DetectBinaryData([]byte(content)); isBinary {
+				binData, binMime = []byte(content), mimeType
+				content = ""
 			}
 		}
 
 		if agentID == "" {
 			return fmt.Errorf("agent_id is required. Usage: wackypub agent <agent_id> scratchpad create [message]")
 		}
-		if content == "" {
+		if content == "" && len(binData) == 0 {
 			return fmt.Errorf("scratchpad content is required. Provide via argument, --message flag, or stdin pipe")
 		}
 
@@ -1228,12 +1244,18 @@ Atomic and collision-safe across processes. Automatically evicts the entry with 
 		}
 		defer cleanup()
 
-		resp, err := client.CreateScratchpad(cmdCtx(cmd), &agentv1.CreateScratchpadRequest{
+		req := &agentv1.CreateScratchpadRequest{
 			AgentId:      agentID,
-			Text:         content,
 			CreatedBy:    "cli",
 			WorkspaceDir: wsDir,
-		})
+		}
+		if len(binData) > 0 {
+			req.Data = binData
+			req.MimeType = binMime
+		} else {
+			req.Text = content
+		}
+		resp, err := client.CreateScratchpad(cmdCtx(cmd), req)
 		if err != nil {
 			return err
 		}
