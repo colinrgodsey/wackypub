@@ -58,13 +58,16 @@ func validateCompactionOutput(addendum string, isMajor bool) error {
 	if trimmed == "" {
 		return fmt.Errorf("empty output")
 	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "stopping turn early to allow session compaction") || strings.HasPrefix(lower, "[accumulated tool context reached") {
+		return fmt.Errorf("budget-stop synthetic response is not a compaction summary")
+	}
 	if !isMajor {
 		return nil
 	}
 	if len(trimmed) < minMajorOutputChars {
 		return fmt.Errorf("major-pass output is only %d character(s) (minimum %d) - too short to be a real consolidated document", len(trimmed), minMajorOutputChars)
 	}
-	lower := strings.ToLower(trimmed)
 	for _, prefix := range compactionRefusalPrefixes {
 		if strings.HasPrefix(lower, prefix) {
 			return fmt.Errorf("major-pass output looks like a refusal (starts with %q)", prefix)
@@ -587,6 +590,11 @@ func CheckAndCompactSessionWithFallback(ctx context.Context, agentDir string, ru
 	if len(turns) == 0 {
 		return false, nil
 	}
+	overflow, _ := ctx.Value(compactionOverflowKey{}).(*ContextOverflowInfo)
+	protectedStart := len(turns)
+	if overflow != nil {
+		protectedStart = overflowProtectedStart(turns)
+	}
 
 	var compactCfg *CompactConfig
 	if cfgOverride != nil {
@@ -692,8 +700,81 @@ func CheckAndCompactSessionWithFallback(ctx context.Context, agentDir string, ru
 		numToCompact++
 	}
 
+	var protectedShortened bool
+	if overflow != nil {
+		if protectedStart < len(turns) && numToCompact > protectedStart {
+			numToCompact = protectedStart
+		}
+		if numToCompact > 0 {
+			numToCompact = snapCompactionBoundary(turns, numToCompact, protectedStart)
+		}
+		overflow.LastTargetTurns = numToCompact
+		overflow.ShrunkTurns = false
+		if overflow.MaxTurns > 0 && numToCompact > overflow.MaxTurns {
+			numToCompact = snapCompactionBoundary(turns, overflow.MaxTurns, protectedStart)
+		}
+		var sErr error
+		protectedShortened, sErr = shortenProtectedTurns(agentDir, turns, protectedStart, overflow)
+		if sErr != nil {
+			return fail("scratchpad", sErr)
+		}
+	}
+
 	compactTurns := turns[:numToCompact]
 	remainingTurns := turns[numToCompact:]
+
+	// If overflow recovery has no real archivable turns before protectedStart
+	// (e.g. a fresh session or one giant tool response with no earlier turns),
+	// never invoke the compaction LLM on an empty/memory-only seed. If protected
+	// turns were shortened into raw scratchpads, persist the shortened turns
+	// directly and leave MEMORY.md untouched; otherwise fail cleanly.
+	if overflow != nil {
+		hasArchivable := false
+		for _, t := range compactTurns {
+			if t != nil && !isPersistentMemoryTurn(t) {
+				hasArchivable = true
+				break
+			}
+		}
+		if !hasArchivable {
+			if !protectedShortened {
+				return fail("seed-content", fmt.Errorf("no real content to archive for compaction"))
+			}
+			existing, readErr := ReadPersistedTurns(agentDir)
+			if readErr != nil {
+				return fail("read-session", fmt.Errorf("failed to read existing session for overflow shortening: %w", readErr))
+			}
+			numDropped := len(existing) - len(remainingTurns)
+			if numDropped < 0 {
+				numDropped = 0
+			}
+			var pTurns []PersistedTurn
+			for i, t := range remainingTurns {
+				if t == nil {
+					continue
+				}
+				var seq int64
+				idx := numDropped + i
+				if idx >= 0 && idx < len(existing) && existing[idx].Seq > 0 {
+					seq = existing[idx].Seq
+				}
+				pTurns = append(pTurns, PersistedTurn{
+					Content: genai.Content{Role: t.Role, Parts: t.Parts},
+					Seq:     seq,
+				})
+			}
+			if err := WritePersistedTurns(agentDir, pTurns); err != nil {
+				return fail("write-session", fmt.Errorf("failed to write shortened session turns: %w", err))
+			}
+			wsDir := filepath.Dir(agentDir)
+			commitEventBestEffort(wsDir, agentID, "compact (overflow shorten)")
+			if err := InvalidateLastUsage(agentDir); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: failed to invalidate usage record after overflow shortening for agent %s: %v\n", agentID, err)
+			}
+			overflow.LastCompactedTurns = 0
+			return true, nil
+		}
+	}
 
 	// We have now committed to compacting. Fire pre-compact before the compaction runner
 	// executes (observe-only - its return value is discarded, so nothing here can veto or
@@ -742,10 +823,58 @@ func CheckAndCompactSessionWithFallback(ctx context.Context, agentDir string, ru
 
 	// D101 P1.5: cap the disposable seed so a megabyte-scale archived turn
 	// cannot blow the compaction runner itself up with a context-exceeded
-	// provider error.
+	// provider error. Overflow retries carry real content: persistent memory is
+	// never shortened, the largest tool results are shortened first, and each
+	// retry must be smaller than the one before.
 	if runtimeCfg != nil && runtimeCfg.ContextWindow > 0 {
 		maxSeedTokens := int(float64(runtimeCfg.ContextWindow) * compactionSeedTokenFraction)
-		seedContents = capSeedTokensForCompaction(seedContents, maxSeedTokens, preserveThinking)
+		if overflow != nil {
+			if overflow.Budget > 0 {
+				maxSeedTokens = overflow.Budget
+			} else {
+				maxSeedTokens = overflowSeedBudget(runtimeCfg, overflow)
+			}
+			if overflow.LastArchivedTokens > 0 && maxSeedTokens >= overflow.LastArchivedTokens {
+				maxSeedTokens = overflow.LastArchivedTokens / 2
+				if maxSeedTokens < 1 {
+					maxSeedTokens = 1
+				}
+			}
+			if maxSeedTokens <= 0 {
+				maxSeedTokens = 1
+			}
+			for {
+				archived := make([]*genai.Content, 0, len(compactTurns))
+				for _, t := range compactTurns {
+					if !isPersistentMemoryTurn(t) {
+						archived = append(archived, t)
+					}
+				}
+				candidate := append([]*genai.Content{memTurn}, CleanSessionTurns(archived)...)
+				prepared, err := prepareOverflowSeed(agentDir, candidate, maxSeedTokens, preserveThinking, overflow)
+				if err == nil {
+					seedContents = prepared
+					overflow.LastArchivedTokens = archivedSeedTokens(prepared, preserveThinking)
+					overflow.LastSeedBytes = seedBytes(prepared)
+					overflow.LastCompactedTurns = numToCompact
+					if overflow.LastTargetTurns > 0 && numToCompact < overflow.LastTargetTurns {
+						overflow.ShrunkTurns = true
+					}
+					break
+				}
+				prev := prevCompactionBoundary(turns, numToCompact)
+				if prev > 0 {
+					numToCompact = prev
+					compactTurns = turns[:numToCompact]
+					remainingTurns = turns[numToCompact:]
+					overflow.ShrunkTurns = true
+					continue
+				}
+				return fail("seed-content", err)
+			}
+		} else {
+			seedContents = capSeedTokensForCompaction(seedContents, maxSeedTokens, preserveThinking)
+		}
 	}
 
 	// seedCompactionSession creates a fresh disposable session under sessionID and seeds it
@@ -864,8 +993,19 @@ func CheckAndCompactSessionWithFallback(ctx context.Context, agentDir string, ru
 
 			var attemptAddendum string
 			var attemptErr error
-			for event, err := range r.Run(ctx, "user", attemptSessionID, directive, agent.RunConfig{}) {
+			capture := &providerErrorCapture{}
+			runCtx := context.WithValue(ctx, providerErrorCaptureKey{}, capture)
+			for event, err := range r.Run(runCtx, "user", attemptSessionID, directive, agent.RunConfig{}) {
 				if err != nil {
+					if ovInfo, ok := detectContextOverflow(err); ok {
+						err = &contextOverflowError{info: ovInfo, err: err}
+					} else if ovInfo, ok := detectContextOverflowRaw(capture.raw(), capture.status()); ok {
+						err = &contextOverflowError{info: ovInfo, err: err}
+					} else if providerErrorReason(err) == "" {
+						if reason := capture.reason(); reason != "" {
+							err = fmt.Errorf("%s: %w", reason, err)
+						}
+					}
 					attemptErr = err
 					lastErr = err
 					// Seed the failed-until window on a rate-limit failure: a compaction
