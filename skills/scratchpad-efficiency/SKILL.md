@@ -159,10 +159,12 @@ The server recognizes `<<.../>>` and emits the inner single-tag form. No macro e
 
 ### Escape-literal payloads (heredoc mangling)
 
-For source containing escape literals (python heredocs, regexes, printf), pass it via
-a scratchpad macro in `args`/`stdin` - expansion happens after the JSON decode boundary,
-so entry bytes substitute byte-exact. The full matrix and worked example live in the
-**bash-usage** skill ("Embedding source with escape literals"), which owns this topic.
+To change a file, use `files-rw edit` (including `--blocks`) rather than a script that
+edits the file. If text must pass through a shell and another language, put it in a
+scratchpad and pass a scratchpad macro in `args`/`stdin` - expansion happens after the
+JSON decode boundary, so entry bytes substitute byte-exact. The full matrix and worked
+example live in the **bash-usage** skill ("Embedding source with escape literals"), which
+owns this topic.
 
 ### Reach for these macros by default
 
