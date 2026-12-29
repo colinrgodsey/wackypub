@@ -2166,7 +2166,13 @@ type CreateScratchpadRequest struct {
 	Data []byte `protobuf:"bytes,5,opt,name=data,proto3" json:"data,omitempty"`
 	// mime_type is the content type for binary data entries. When empty, it is
 	// sniffed from the data (DetectMediaType). Ignored for text entries.
-	MimeType      string `protobuf:"bytes,6,opt,name=mime_type,json=mimeType,proto3" json:"mime_type,omitempty"`
+	MimeType string `protobuf:"bytes,6,opt,name=mime_type,json=mimeType,proto3" json:"mime_type,omitempty"`
+	// expand_macros fills in inline <SCRATCHPAD_DATA ... /> macros in the text before
+	// storing it (D28), joining the referenced entries into the new one. Off by default:
+	// the text is stored byte for byte, so a macro that is only mentioned - or a doubled
+	// one - arrives as written. The create_scratchpad tool sets it; the CLI sets it only
+	// with --expand-macros. Ignored for binary data entries.
+	ExpandMacros  bool `protobuf:"varint,7,opt,name=expand_macros,json=expandMacros,proto3" json:"expand_macros,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2241,6 +2247,13 @@ func (x *CreateScratchpadRequest) GetMimeType() string {
 		return x.MimeType
 	}
 	return ""
+}
+
+func (x *CreateScratchpadRequest) GetExpandMacros() bool {
+	if x != nil {
+		return x.ExpandMacros
+	}
+	return false
 }
 
 // CreateScratchpadResponse returns metadata for the newly created scratchpad entry.
@@ -5481,7 +5494,7 @@ const file_agent_proto_rawDesc = "" +
 	"\x11compaction_notice\x18\x04 \x01(\tR\x10compactionNotice\x12\x16\n" +
 	"\x06prompt\x18\x05 \x01(\tR\x06prompt\"6\n" +
 	"\x16CompactSessionResponse\x12\x1c\n" +
-	"\tcompacted\x18\x01 \x01(\bR\tcompacted\"\xbd\x01\n" +
+	"\tcompacted\x18\x01 \x01(\bR\tcompacted\"\xe2\x01\n" +
 	"\x17CreateScratchpadRequest\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x12\n" +
 	"\x04text\x18\x02 \x01(\tR\x04text\x12\x1d\n" +
@@ -5489,7 +5502,8 @@ const file_agent_proto_rawDesc = "" +
 	"created_by\x18\x03 \x01(\tR\tcreatedBy\x12#\n" +
 	"\rworkspace_dir\x18\x04 \x01(\tR\fworkspaceDir\x12\x12\n" +
 	"\x04data\x18\x05 \x01(\fR\x04data\x12\x1b\n" +
-	"\tmime_type\x18\x06 \x01(\tR\bmimeType\"T\n" +
+	"\tmime_type\x18\x06 \x01(\tR\bmimeType\x12#\n" +
+	"\rexpand_macros\x18\a \x01(\bR\fexpandMacros\"T\n" +
 	"\x18CreateScratchpadResponse\x128\n" +
 	"\x05entry\x18\x01 \x01(\v2\".wackypub.agent.v1.ScratchpadEntryR\x05entry\"\xdf\x01\n" +
 	"\x0fScratchpadEntry\x12\x19\n" +

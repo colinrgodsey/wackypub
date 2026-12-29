@@ -31,7 +31,7 @@ The persistent scratchpad is WackyPub's out-of-band memory buffer and inter-agen
 
 | Action | In-Agent ADK Tool | CLI Command (`run_command` tool) | Lock Behavior |
 |---|---|---|---|
-| **Create** | `create_scratchpad(text)` | `run_command(command="wackypub", args=["agent", "<id>", "scratchpad", "create", "[msg]"])` | Session Lock |
+| **Create** | `create_scratchpad(text)` (fills in macros) | `run_command(command="wackypub", args=["agent", "<id>", "scratchpad", "create", "[msg]"])` (stores the text as given - no macro filling) | Session Lock |
 | **Read** | `get_scratchpad(id, skip_lines, num_lines)` | `run_command(command="wackypub", args=["agent", "<id>", "scratchpad", "read", "<id>"])` | No Lock (Atomic Read) |
 | **List** | `list_scratchpads()` | `run_command(command="wackypub", args=["agent", "<id>", "scratchpad", "list"])` | No Lock (Atomic Read) |
 | **Search** | `search_scratchpad(id, query, case_sensitive, regex, max_results)` | `run_command(command="wackypub", args=["agent", "<id>", "scratchpad", "search", "<id>", "<query>"])` | No Lock (Atomic Read) |
@@ -249,7 +249,7 @@ If the file's content exceeds 4,000 bytes, the output auto-captures into a fresh
 
 ## 6. Zero-Token Out-of-Band Scratchpad Combination
 
-`CreateScratchpad` (`create_scratchpad` ADK tool, CLI `scratchpad create`, and Go SDK `sdk.CreateScratchpad`) automatically resolves `<SCRATCHPAD_DATA id="X" ... />` macros server-side before storing the new entry.
+`create_scratchpad` (the ADK tool) resolves `<SCRATCHPAD_DATA id="X" ... />` macros server-side before storing the new entry, so it can join entries without reading them. Filling macros in is a choice everywhere else, and it is off: the CLI `wackypub agent <id> scratchpad create` and the request behind it (`CreateScratchpadRequest.expand_macros`) store the text byte for byte, so a macro that is only mentioned, a dead one, or a doubled one arrives unchanged - which is what you want when one agent hands text to another through the CLI (`run_command` has already filled in the sender's macros in its args and stdin before the CLI runs). To get the old behaviour, pass `--expand-macros` on the CLI or set `expand_macros: true` on the request; the macros are then filled in from the target agent's own scratchpad.
 
 ### Pattern: Combining Data Out-of-Band
 An agent can concatenate, prefix, or stitch together multiple scratchpad entries (or slices of scratchpads) into a single new scratchpad entry in one tool call, without ever reading or outputting their text content:

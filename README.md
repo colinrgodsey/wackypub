@@ -244,6 +244,8 @@ $ wackypub --help
 # Stash data out-of-band instead of paying tokens to move it through a turn -
 # positional argument, --message flag, or stdin all work the same way
 echo "a large log or payload that doesn't need to cost tokens to move around" | ./wackypub agent scratchpad create my_agent
+# scratchpad create stores the text exactly as given; --expand-macros fills in
+# <SCRATCHPAD_DATA ... /> macros from the agent's own scratchpad before storing
 ./wackypub agent scratchpad read my_agent <entry-id>
 ./wackypub agent scratchpad diff my_agent <before-entry-id> <after-entry-id>
 ```

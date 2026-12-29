@@ -24,7 +24,7 @@ func testJPEGBytes(t *testing.T) []byte {
 func TestCreateScratchpadPipedJPEGBecomesBinaryEntry(t *testing.T) {
 	dir := t.TempDir()
 	jpegBytes := testJPEGBytes(t)
-	entry, err := CreateScratchpad(dir, string(jpegBytes), "test")
+	entry, err := CreateScratchpad(dir, string(jpegBytes), "test", true)
 	if err != nil {
 		t.Fatalf("create with piped JPEG: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestWronglyStoredOtherBinaryGivesTypeAndSize(t *testing.T) {
 
 func TestPlainTextStillStoredAsText(t *testing.T) {
 	dir := t.TempDir()
-	entry, err := CreateScratchpad(dir, "just ordinary prose with <SCRATCHPAD_DATA id=\"abc12345\" /> inside", "test")
+	entry, err := CreateScratchpad(dir, "just ordinary prose with <SCRATCHPAD_DATA id=\"abc12345\" /> inside", "test", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestPNGDetectedAsImageToo(t *testing.T) {
 	if err := png.Encode(&buf, img); err != nil {
 		t.Fatal(err)
 	}
-	entry, err := CreateScratchpad(dir, string(buf.Bytes()), "test")
+	entry, err := CreateScratchpad(dir, string(buf.Bytes()), "test", true)
 	if err != nil {
 		t.Fatal(err)
 	}

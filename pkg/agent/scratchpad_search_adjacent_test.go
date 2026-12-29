@@ -13,11 +13,11 @@ func TestScratchpad_SearchAdjacentCases(t *testing.T) {
 	agentDir := t.TempDir()
 
 	t.Run("multi-entry isolates queries per entry", func(t *testing.T) {
-		e1, err := CreateScratchpad(agentDir, "alpha beta\ngamma delta\n", "case")
+		e1, err := CreateScratchpad(agentDir, "alpha beta\ngamma delta\n", "case", true)
 		if err != nil {
 			t.Fatal(err)
 		}
-		e2, err := CreateScratchpad(agentDir, "epsilon zeta\ntheta iota\n", "case")
+		e2, err := CreateScratchpad(agentDir, "epsilon zeta\ntheta iota\n", "case", true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -47,7 +47,7 @@ func TestScratchpad_SearchAdjacentCases(t *testing.T) {
 
 	t.Run("unicode content matches", func(t *testing.T) {
 		text := "héllo wörld\n日本語テキスト\nemoji 🚀 rocket\n"
-		e, err := CreateScratchpad(agentDir, text, "case")
+		e, err := CreateScratchpad(agentDir, text, "case", true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -63,7 +63,7 @@ func TestScratchpad_SearchAdjacentCases(t *testing.T) {
 	})
 
 	t.Run("deleted entry is not searchable", func(t *testing.T) {
-		e, err := CreateScratchpad(agentDir, "to be deleted\n", "case")
+		e, err := CreateScratchpad(agentDir, "to be deleted\n", "case", true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -76,7 +76,7 @@ func TestScratchpad_SearchAdjacentCases(t *testing.T) {
 	})
 
 	t.Run("case_insensitive finds different case", func(t *testing.T) {
-		e, err := CreateScratchpad(agentDir, "MiXeD CaSe NeEdLe\n", "case")
+		e, err := CreateScratchpad(agentDir, "MiXeD CaSe NeEdLe\n", "case", true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -107,7 +107,7 @@ func TestScratchpad_SearchAdjacentCases(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(spDir, "stray-file.txt"), []byte("abc"), 0644); err != nil {
 			t.Fatal(err)
 		}
-		e, err := CreateScratchpad(agentDir, "unique content here\n", "case")
+		e, err := CreateScratchpad(agentDir, "unique content here\n", "case", true)
 		if err != nil {
 			t.Fatal(err)
 		}

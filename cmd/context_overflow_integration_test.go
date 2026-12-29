@@ -530,7 +530,7 @@ func TestContextOverflowCLIRealBinary180TurnsMultiPassAndRawScratchpad(t *testin
 		t.Fatal(err)
 	}
 	// Seed a scratchpad entry to verify macro text in shortened turns is stored raw, never expanded.
-	secretSP, err := adkAgent.CreateScratchpad(agentDir, "DO_NOT_EXPAND_THIS_SECRET", "test")
+	secretSP, err := adkAgent.CreateScratchpad(agentDir, "DO_NOT_EXPAND_THIS_SECRET", "test", true)
 	if err != nil {
 		t.Fatal(err)
 	}

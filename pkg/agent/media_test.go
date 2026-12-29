@@ -235,7 +235,7 @@ func TestScratchpad_UnifiedIDNamespace(t *testing.T) {
 	// Create 10 text and 10 binary entries, verify all 20 have unique IDs
 	ids := make(map[string]bool)
 	for i := 0; i < 10; i++ {
-		txtEntry, err := CreateScratchpad(agentDir, "text payload", "test")
+		txtEntry, err := CreateScratchpad(agentDir, "text payload", "test", true)
 		if err != nil {
 			t.Fatalf("CreateScratchpad failed: %v", err)
 		}

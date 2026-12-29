@@ -355,10 +355,13 @@ func createScratchpadRaw(agentDir string, text string, createdBy string) (*Scrat
 
 // CreateScratchpad creates a new text scratchpad entry in <agentDir>/scratchpad/<id>-<lines>-<createdBy>.txt
 // according to D30/D39.
-// Automatically expands inline <SCRATCHPAD_DATA id="X" ... /> macros before storing per D90.
+// expandMacros decides whether inline <SCRATCHPAD_DATA id="X" ... /> macros are filled in
+// before storing (D28/D90). It is a required argument rather than a default so that every
+// caller decides: the create_scratchpad tool joins entries and passes true; a caller that
+// stores text as it was written passes false.
 // Atomic and collision-safe across separate OS processes via O_CREATE|O_EXCL.
 // Automatically evicts the entry with the oldest mtime when live entries exceed cap (300).
-func CreateScratchpad(agentDir string, text string, createdBy string) (*ScratchpadEntry, error) {
+func CreateScratchpad(agentDir string, text string, createdBy string, expandMacros bool) (*ScratchpadEntry, error) {
 	if createdBy == "" {
 		createdBy = "create_scratchpad"
 	}
@@ -368,16 +371,17 @@ func CreateScratchpad(agentDir string, text string, createdBy string) (*Scratchp
 	if isBinary, mimeType := DetectBinaryData([]byte(text)); isBinary {
 		return CreateBinaryScratchpad(agentDir, []byte(text), createdBy, mimeType)
 	}
-	expandedText, warnings, err := ExpandScratchpadMacros(agentDir, text)
-	if err != nil {
-		return nil, fmt.Errorf("failed to expand scratchpad macros: %w", err)
+	storedText := text
+	var warnings []string
+	if expandMacros {
+		expandedText, expandWarnings, err := ExpandScratchpadMacros(agentDir, text)
+		if err != nil {
+			return nil, fmt.Errorf("failed to expand scratchpad macros: %w", err)
+		}
+		storedText, warnings = expandedText, expandWarnings
 	}
 
-	if createdBy == "" {
-		createdBy = "create_scratchpad"
-	}
-
-	entry, err := createScratchpadRaw(agentDir, expandedText, createdBy)
+	entry, err := createScratchpadRaw(agentDir, storedText, createdBy)
 	if err != nil {
 		return nil, err
 	}

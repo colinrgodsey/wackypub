@@ -2040,7 +2040,8 @@ func (s *AgentSDK) CreateScratchpad(ctx context.Context, req *agentv1.CreateScra
 	if len(data) > 0 {
 		entry, err = CreateBinaryScratchpad(agentDir, data, createdBy, req.GetMimeType())
 	} else {
-		entry, err = CreateScratchpad(agentDir, text, createdBy)
+		// expand_macros is off unless the caller asks for it: text is stored byte for byte.
+		entry, err = CreateScratchpad(agentDir, text, createdBy, req.GetExpandMacros())
 	}
 	if err != nil {
 		return nil, err

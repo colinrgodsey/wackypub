@@ -59,7 +59,7 @@ func TestSignatureLookalikeTextsStayText(t *testing.T) {
 	}
 	for _, text := range texts {
 		dir := t.TempDir()
-		entry, err := CreateScratchpad(dir, text, "test")
+		entry, err := CreateScratchpad(dir, text, "test", true)
 		if err != nil {
 			t.Fatalf("create %q: %v", text, err)
 		}
@@ -102,7 +102,7 @@ func TestRealFormatsStillBinary(t *testing.T) {
 	}
 	for _, tc := range cases {
 		dir := t.TempDir()
-		entry, err := CreateScratchpad(dir, string(tc.data), "test")
+		entry, err := CreateScratchpad(dir, string(tc.data), "test", true)
 		if err != nil {
 			t.Fatalf("%s create: %v", tc.name, err)
 		}
@@ -135,7 +135,7 @@ func TestPDFBinaryPastHeaderStillCaught(t *testing.T) {
 		t.Fatalf("test PDF too short: %d", len(pdf))
 	}
 	dir := t.TempDir()
-	entry, err := CreateScratchpad(dir, string(pdf), "test")
+	entry, err := CreateScratchpad(dir, string(pdf), "test", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestSniffScratchpadEntryMultiByteEdge(t *testing.T) {
 		for offset := 255; offset <= 270; offset++ {
 			text := strings.Repeat("a", offset) + tc.r + " trailing text"
 			dir := t.TempDir()
-			entry, err := CreateScratchpad(dir, text, "test")
+			entry, err := CreateScratchpad(dir, text, "test", true)
 			if err != nil {
 				t.Fatalf("%s offset %d create: %v", tc.name, offset, err)
 			}

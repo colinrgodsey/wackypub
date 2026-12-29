@@ -250,7 +250,7 @@ dispatcher is wired, not something `bashc`/`agent-sandbox.sh` can detect or prev
 `scratchpad/` is a persistent directory (`<agent_id>/scratchpad/`) storing one raw text file per live entry (`<id>-<created_by>.txt`) with collision-safe 4-character IDs and mtime-based eviction at a capacity of 300 entries (see DECISIONS.md D18, D30).
 
 #### Built-in Tools & I/O Integration:
-- **`create_scratchpad(text: string)`**: Stores `text` under a freshly generated 4-character ID (`[0-9a-z]`), returning `{id, size}`. Automatically evicts the entry with the oldest file mtime when live entries exceed cap (300). Atomic and collision-safe across separate OS processes via `O_CREATE|O_EXCL`.
+- **`create_scratchpad(text: string)`**: Stores `text` under a freshly generated 4-character ID (`[0-9a-z]`), returning `{id, size}`. Inline `<SCRATCHPAD_DATA ... />` macros in `text` are filled in from the agent's own scratchpad before storing (D28), so the tool can join entries without reading them. Automatically evicts the entry with the oldest file mtime when live entries exceed cap (300). Atomic and collision-safe across separate OS processes via `O_CREATE|O_EXCL`.
 - **`get_scratchpad(id: string, skip_lines?: int, num_lines?: int)`**: Retrieves stored text by ID, optionally paginated by line range.
 - **`list_scratchpads()`**: Lists metadata for all currently-live scratchpad entries (id, size, lines, created_by) ordered by file mtime ascending, and reports current capacity usage (D39).
 - **`search_scratchpad(id: string, query: string, case_sensitive?: bool, regex?: bool, max_results?: int)`**: Searches a specific scratchpad entry by ID for matching lines (see DECISIONS.md D25). Returns 1-indexed line numbers, precomputed `skip_lines` for `get_scratchpad` pagination, and truncated line text (~200 chars), with total match counts reported separately.
@@ -720,7 +720,7 @@ wackypub agent hooks <agent_id>
 
 ### Scratchpad Management (`scratchpad`)
 ```bash
-wackypub agent <agent_id> scratchpad create [message]
+wackypub agent scratchpad create <agent_id> [message] [--expand-macros]
 wackypub agent <agent_id> scratchpad read <entry_id> [--skip-lines N] [--num-lines M]
 wackypub agent <agent_id> scratchpad read-data <entry_id>
 wackypub agent <agent_id> scratchpad diff <before_id> <after_id>
@@ -728,7 +728,7 @@ wackypub agent <agent_id> scratchpad list
 wackypub agent <agent_id> scratchpad search <entry_id> <query> [--regex] [--case-insensitive] [--max-results N]
 ```
 - CLI-level access to an agent's persistent scratchpad (`<ws_dir>/<agent_id>/scratchpad/`) (see DECISIONS.md D27).
-- `create`: accepts text via positional argument, `--message` flag, or piped stdin. Acquires session lock for atomic write.
+- `create`: accepts text via positional argument, `--message` flag, or piped stdin. Acquires session lock for atomic write. The text is stored exactly as given - a `<SCRATCHPAD_DATA ... />` macro in it is kept as written, not filled in; add `--expand-macros` to fill macros in from the target agent's own scratchpad first (D28).
 - `read`, `list`, `search`: pure reads against atomic temp-file replacement, executing without session lock.
 - `read-data`: reads the full raw bytes of an entry - binary or text (D125) - to stdout for redirection (`> file`); mime type and size go to stderr. Entries above the 25 MiB cap (D125) are refused with ResourceExhausted.
 - Supports both `wackypub agent <agent_id> scratchpad <subverb>` and `wackypub agent scratchpad <subverb> <agent_id>` syntaxes for positional arguments - but flags (`--skip-lines`, `--regex`, etc.) only work in the second form (`wackypub agent scratchpad <subverb> <agent_id> ... --flag`); see `skills/wackypub-a2a/SKILL.md`'s Flag Ordering Caveat.

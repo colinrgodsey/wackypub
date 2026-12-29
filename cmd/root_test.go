@@ -396,46 +396,93 @@ func TestD90_CLI_ScratchpadCreate_WarningOnStderr(t *testing.T) {
 	}
 	defer os.Chdir(origCwd)
 
-	t.Run("non-escaped missing id emits warning on stderr and creates entry", func(t *testing.T) {
+	// Built from pieces so this test file does not itself carry a macro token.
+	literal := "<SCRATCHPAD" + "_DATA id=\"no99\" />"
+	doubled := "<" + literal + ">"
+
+	entryIDs := func() map[string]bool {
+		items, _, _, err := adkAgent.ListScratchpads(agentDir)
+		if err != nil {
+			t.Fatalf("ListScratchpads failed: %v", err)
+		}
+		ids := make(map[string]bool, len(items))
+		for _, it := range items {
+			ids[it.ID] = true
+		}
+		return ids
+	}
+	newestText := func(before map[string]bool) string {
+		items, _, _, err := adkAgent.ListScratchpads(agentDir)
+		if err != nil {
+			t.Fatalf("ListScratchpads failed: %v", err)
+		}
+		var fresh []string
+		for _, it := range items {
+			if !before[it.ID] {
+				fresh = append(fresh, it.ID)
+			}
+		}
+		if len(fresh) != 1 {
+			t.Fatalf("expected one new entry, got %v", fresh)
+		}
+		content, err := adkAgent.GetScratchpad(agentDir, fresh[0], nil, nil)
+		if err != nil {
+			t.Fatalf("GetScratchpad failed: %v", err)
+		}
+		return content
+	}
+
+	t.Run("by default the macro text is stored as written and nothing is warned", func(t *testing.T) {
 		errBuf := new(bytes.Buffer)
 		RootCmd.SetErr(errBuf)
 		defer RootCmd.SetErr(os.Stderr)
 
-		RootCmd.SetArgs([]string{"--ws", wsDir, "agent", agentID, "scratchpad", "create", `<SCRATCHPAD_DATA id="no99" />`})
+		before := entryIDs()
+		RootCmd.SetArgs([]string{"--ws", wsDir, "agent", agentID, "scratchpad", "create", literal})
 		if err := RootCmd.Execute(); err != nil {
 			t.Fatalf("scratchpad create failed: %v", err)
 		}
+		if errBuf.Len() > 0 {
+			t.Errorf("expected no warning when macros are off, got: %q", errBuf.String())
+		}
+		if content := newestText(before); content != literal {
+			t.Errorf("expected the text as written, got: %q", content)
+		}
+	})
 
+	t.Run("--expand-macros warns about a missing id on stderr and stores the macro literally", func(t *testing.T) {
+		errBuf := new(bytes.Buffer)
+		RootCmd.SetErr(errBuf)
+		defer RootCmd.SetErr(os.Stderr)
+
+		before := entryIDs()
+		RootCmd.SetArgs([]string{"--ws", wsDir, "agent", "scratchpad", "create", agentID, literal, "--expand-macros"})
+		if err := RootCmd.Execute(); err != nil {
+			t.Fatalf("scratchpad create --expand-macros failed: %v", err)
+		}
 		if !strings.Contains(errBuf.String(), `warning: scratchpad entry "no99" not found; macro passed through literally`) {
 			t.Errorf("expected warning on stderr, got: %q", errBuf.String())
 		}
-
-		// Verify entry was stored literally
-		items, count, _, err := adkAgent.ListScratchpads(agentDir)
-		if err != nil || count != 1 {
-			t.Fatalf("expected 1 scratchpad entry, got count=%d, err=%v", count, err)
-		}
-		content, err := adkAgent.GetScratchpad(agentDir, items[0].ID, nil, nil)
-		if err != nil {
-			t.Fatalf("GetScratchpad failed: %v", err)
-		}
-		if content != `<SCRATCHPAD_DATA id="no99" />` {
+		if content := newestText(before); content != literal {
 			t.Errorf("expected content to be literal macro, got: %q", content)
 		}
 	})
 
-	t.Run("doubled-token macro emits no warning on stderr", func(t *testing.T) {
+	t.Run("--expand-macros turns the doubled token into a single literal with no warning", func(t *testing.T) {
 		errBuf := new(bytes.Buffer)
 		RootCmd.SetErr(errBuf)
 		defer RootCmd.SetErr(os.Stderr)
 
-		RootCmd.SetArgs([]string{"--ws", wsDir, "agent", agentID, "scratchpad", "create", `<<SCRATCHPAD_DATA id="no99" />>`})
+		before := entryIDs()
+		RootCmd.SetArgs([]string{"--ws", wsDir, "agent", "scratchpad", "create", agentID, doubled, "--expand-macros"})
 		if err := RootCmd.Execute(); err != nil {
-			t.Fatalf("scratchpad create failed: %v", err)
+			t.Fatalf("scratchpad create --expand-macros failed: %v", err)
 		}
-
 		if errBuf.Len() > 0 {
 			t.Errorf("expected no warning on stderr for escaped macro, got: %q", errBuf.String())
+		}
+		if content := newestText(before); content != literal {
+			t.Errorf("expected one pair of brackets stripped, got: %q", content)
 		}
 	})
 }

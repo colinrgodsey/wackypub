@@ -21,7 +21,7 @@ func TestScratchpadCreationAndRetrieval(t *testing.T) {
 	agentDir := t.TempDir()
 
 	text := "Line 1: Hello\nLine 2: World\nLine 3: Go\nLine 4: ADK\nLine 5: Test"
-	entry, err := CreateScratchpad(agentDir, text, "unit_test")
+	entry, err := CreateScratchpad(agentDir, text, "unit_test", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad failed: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestScratchpadEvictionCap(t *testing.T) {
 
 	var firstID string
 	for i := 1; i <= MaxScratchpadEntries+1; i++ {
-		entry, err := CreateScratchpad(agentDir, fmt.Sprintf("Entry %d", i), "test")
+		entry, err := CreateScratchpad(agentDir, fmt.Sprintf("Entry %d", i), "test", true)
 		if err != nil {
 			t.Fatalf("CreateScratchpad failed at %d: %v", i, err)
 		}
@@ -118,7 +118,7 @@ func TestExpandScratchpadMacros(t *testing.T) {
 	agentDir := t.TempDir()
 
 	text := "Header Line\nContent Line 1\nContent Line 2\nFooter Line"
-	entry, err := CreateScratchpad(agentDir, text, "test")
+	entry, err := CreateScratchpad(agentDir, text, "test", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad failed: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestExpandScratchpadMacros(t *testing.T) {
 func TestExecuteTool_ScratchpadMacroAndOutputRedirection(t *testing.T) {
 	agentDir := t.TempDir()
 
-	entry, err := CreateScratchpad(agentDir, "input data from scratchpad", "test")
+	entry, err := CreateScratchpad(agentDir, "input data from scratchpad", "test", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad failed: %v", err)
 	}
@@ -198,7 +198,7 @@ func TestCreateScratchpad_ConcurrentCreations(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			_, err := CreateScratchpad(agentDir, fmt.Sprintf("payload from goroutine %d", idx), "concurrent_test")
+			_, err := CreateScratchpad(agentDir, fmt.Sprintf("payload from goroutine %d", idx), "concurrent_test", true)
 			if err != nil {
 				errCh <- err
 			}
@@ -312,18 +312,18 @@ func TestSDK_ScratchpadOperations(t *testing.T) {
 func TestCreateScratchpad_MacroCombination(t *testing.T) {
 	agentDir := t.TempDir()
 
-	e1, err := CreateScratchpad(agentDir, "Part 1 Data", "test")
+	e1, err := CreateScratchpad(agentDir, "Part 1 Data", "test", true)
 	if err != nil {
 		t.Fatalf("failed to create e1: %v", err)
 	}
 
-	e2, err := CreateScratchpad(agentDir, "Part 2 Data", "test")
+	e2, err := CreateScratchpad(agentDir, "Part 2 Data", "test", true)
 	if err != nil {
 		t.Fatalf("failed to create e2: %v", err)
 	}
 
 	combinedPayload := fmt.Sprintf("Header:\n<SCRATCHPAD_DATA id=%q />\n<SCRATCHPAD_DATA id=%q />\nFooter", e1.ID, e2.ID)
-	combinedEntry, err := CreateScratchpad(agentDir, combinedPayload, "test_combine")
+	combinedEntry, err := CreateScratchpad(agentDir, combinedPayload, "test_combine", true)
 	if err != nil {
 		t.Fatalf("failed to create combined entry: %v", err)
 	}
@@ -338,7 +338,7 @@ func TestExpandScratchpadMacros_JsonEscape(t *testing.T) {
 	agentDir := t.TempDir()
 
 	rawText := "Line 1: \"hello\"\nLine 2: backslash \\ and tab\t"
-	entry, err := CreateScratchpad(agentDir, rawText, "test_json")
+	entry, err := CreateScratchpad(agentDir, rawText, "test_json", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad failed: %v", err)
 	}
@@ -396,7 +396,7 @@ func TestCreateScratchpad_LinesEncoding(t *testing.T) {
 	agentDir := t.TempDir()
 
 	text := "Line 1\nLine 2\nLine 3\n"
-	entry, err := CreateScratchpad(agentDir, text, "test_lines")
+	entry, err := CreateScratchpad(agentDir, text, "test_lines", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad failed: %v", err)
 	}
@@ -473,7 +473,7 @@ func TestGetScratchpad_ContextWindowCap(t *testing.T) {
 	}
 	content := strings.Join(lines, "\n")
 
-	entry, err := CreateScratchpad(agentDir, content, "test")
+	entry, err := CreateScratchpad(agentDir, content, "test", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad failed: %v", err)
 	}
@@ -516,7 +516,7 @@ func TestGetScratchpad_FallbackCap(t *testing.T) {
 	// is set, D74's DefaultRuntimeJSON (contextWindow=200000) token cap triggers.
 	// Both must reject an unpaginated >200KB read with a limit error.
 	largeData := strings.Repeat("A", MaxScratchpadReadSizeBytes+1024)
-	entry, err := CreateScratchpad(agentDir, largeData, "test")
+	entry, err := CreateScratchpad(agentDir, largeData, "test", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad failed: %v", err)
 	}
@@ -532,7 +532,7 @@ func TestScratchpad_IDValidation_Read(t *testing.T) {
 	agentA := filepath.Join(wsDir, "agentA")
 	agentB := filepath.Join(wsDir, "agentB")
 
-	entryA, err := CreateScratchpad(agentA, "secret data in agentA", "agentA")
+	entryA, err := CreateScratchpad(agentA, "secret data in agentA", "agentA", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad failed: %v", err)
 	}
@@ -618,7 +618,7 @@ func TestScratchpad_IDValidation_Delete(t *testing.T) {
 	agentA := filepath.Join(wsDir, "agentA")
 	agentB := filepath.Join(wsDir, "agentB")
 
-	entryA, err := CreateScratchpad(agentA, "secret data in agentA", "agentA")
+	entryA, err := CreateScratchpad(agentA, "secret data in agentA", "agentA", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad failed: %v", err)
 	}
@@ -686,7 +686,7 @@ func TestScratchpad_IDValidation_Delete(t *testing.T) {
 	}
 
 	// 5. Ordinary four-character ID still deletes as before
-	entryToDelete, err := CreateScratchpad(agentA, "to be deleted", "test")
+	entryToDelete, err := CreateScratchpad(agentA, "to be deleted", "test", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad failed: %v", err)
 	}
@@ -712,7 +712,7 @@ func TestScratchpad_IDValidation_Delete(t *testing.T) {
 func TestD90_ExpandScratchpadMacros_ExistenceGatedAndEscape(t *testing.T) {
 	agentDir := t.TempDir()
 
-	realEntry, err := CreateScratchpad(agentDir, "line one\nline two\nline three", "test")
+	realEntry, err := CreateScratchpad(agentDir, "line one\nline two\nline three", "test", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad failed: %v", err)
 	}
@@ -802,7 +802,7 @@ func TestD90_ExpandScratchpadMacros_ExistenceGatedAndEscape(t *testing.T) {
 func TestD90_ExecuteTool_ArgsAndStdin_PassthroughAndWarnings(t *testing.T) {
 	agentDir := t.TempDir()
 
-	realEntry, err := CreateScratchpad(agentDir, "real payload content", "test")
+	realEntry, err := CreateScratchpad(agentDir, "real payload content", "test", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad failed: %v", err)
 	}
@@ -912,13 +912,13 @@ func TestD90_ExecuteTool_ArgsAndStdin_PassthroughAndWarnings(t *testing.T) {
 func TestD90_InProcessCreateScratchpad_WarningSurface(t *testing.T) {
 	agentDir := t.TempDir()
 
-	_, err := CreateScratchpad(agentDir, "original content", "test")
+	_, err := CreateScratchpad(agentDir, "original content", "test", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad failed: %v", err)
 	}
 
 	t.Run("missing id emits warning in entry struct", func(t *testing.T) {
-		entry, err := CreateScratchpad(agentDir, `Ref: <SCRATCHPAD_DATA id="no01" />`, "test")
+		entry, err := CreateScratchpad(agentDir, `Ref: <SCRATCHPAD_DATA id="no01" />`, "test", true)
 		if err != nil {
 			t.Fatalf("CreateScratchpad failed: %v", err)
 		}
@@ -1088,7 +1088,7 @@ func newDiffTestWorkspace(t *testing.T) (string, string) {
 
 func putDiffEntry(t *testing.T, wsDir, agentID, text string) string {
 	t.Helper()
-	entry, err := CreateScratchpad(filepath.Join(wsDir, agentID), text, "unit_test")
+	entry, err := CreateScratchpad(filepath.Join(wsDir, agentID), text, "unit_test", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad: %v", err)
 	}
@@ -1276,7 +1276,7 @@ func TestScratchpadSlugIDsAndLegacyCompat(t *testing.T) {
 	agentDir := t.TempDir()
 
 	// 1. New create yields an 8-char slug that is a valid CVCV-shaped lowercase string.
-	entry, err := CreateScratchpad(agentDir, "slug body", "slug_test")
+	entry, err := CreateScratchpad(agentDir, "slug body", "slug_test", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad failed: %v", err)
 	}
@@ -1331,7 +1331,7 @@ func TestGetScratchpad_ContextWindowCapBoundary(t *testing.T) {
 
 	// Just under: 3203 chars = 800 estimated tokens, exactly at the cap, must pass.
 	under := strings.Repeat("a", 3203)
-	entry, err := CreateScratchpad(agentDir, under, "test")
+	entry, err := CreateScratchpad(agentDir, under, "test", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad under: %v", err)
 	}
@@ -1341,7 +1341,7 @@ func TestGetScratchpad_ContextWindowCapBoundary(t *testing.T) {
 
 	// Just over: 3204 chars = 801 estimated tokens, must fail with the single-read limit error.
 	over := strings.Repeat("b", 3204)
-	entryOver, err := CreateScratchpad(agentDir, over, "test")
+	entryOver, err := CreateScratchpad(agentDir, over, "test", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad over: %v", err)
 	}
