@@ -131,19 +131,6 @@ func registerSessionHistoryTools(agentDir string, addTool func(tool.Tool)) error
 	return nil
 }
 
-// filterCompactionTools omits load_old_session from the tool declarations offered during
-// compaction runs so the summarizing model is never tempted to invoke it.
-func filterCompactionTools(tools []tool.Tool) []tool.Tool {
-	out := make([]tool.Tool, 0, len(tools))
-	for _, t := range tools {
-		if t != nil && t.Name() == LoadOldSessionToolName {
-			continue
-		}
-		out = append(out, t)
-	}
-	return out
-}
-
 // resolveAgentDotGitDir resolves <agentDir>/.git (directory or gitdir file) without
 // walking up to any ancestor directory.
 func resolveAgentDotGitDir(agentDir string) (string, error) {

@@ -6,6 +6,8 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,7 +18,11 @@ import (
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/model"
+	"google.golang.org/adk/v2/runner"
+	"google.golang.org/adk/v2/session"
+	"google.golang.org/adk/v2/tool"
 	"google.golang.org/genai"
 )
 
@@ -639,46 +645,54 @@ func TestLoadOldSession_DotEnvUnreachableAndWorktreeIndexUnchanged(t *testing.T)
 }
 
 type loadOldSessionCompactionStub struct {
-	calls            int32
-	declaredTools    []string
-	offeredOldSess   bool
-	offeredOtherTool bool
+	calls              int32
+	tryCallOnFirstTurn bool
+	sawDenial          bool
+	firstToolsJSON     []byte
 }
 
 func (m *loadOldSessionCompactionStub) Name() string { return "load-old-session-compaction-stub" }
 
 func (m *loadOldSessionCompactionStub) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
-		atomic.AddInt32(&m.calls, 1)
-		if req.Config != nil {
-			for _, td := range req.Config.Tools {
-				for _, fd := range td.FunctionDeclarations {
-					if fd == nil {
-						continue
-					}
-					m.declaredTools = append(m.declaredTools, fd.Name)
-					if fd.Name == LoadOldSessionToolName {
-						m.offeredOldSess = true
-					}
-					if fd.Name == "get_scratchpad" {
-						m.offeredOtherTool = true
+		n := atomic.AddInt32(&m.calls, 1)
+		if n == 1 && req.Config != nil {
+			m.firstToolsJSON, _ = json.Marshal(req.Config.Tools)
+		}
+		for _, c := range req.Contents {
+			for _, p := range c.Parts {
+				if p != nil && p.FunctionResponse != nil {
+					if v, ok := p.FunctionResponse.Response["result"].(string); ok && strings.Contains(v, "denied: tools are unavailable during compaction") {
+						m.sawDenial = true
 					}
 				}
 			}
 		}
+		if n == 1 && m.tryCallOnFirstTurn {
+			yield(&model.LLMResponse{
+				Content: &genai.Content{
+					Role: "model",
+					Parts: []*genai.Part{
+						{FunctionCall: &genai.FunctionCall{Name: LoadOldSessionToolName, Args: map[string]any{"compactions_ago": 1}}},
+					},
+				},
+			}, nil)
+			return
+		}
 		yield(&model.LLMResponse{
 			Content: &genai.Content{
 				Role:  "model",
-				Parts: []*genai.Part{{Text: "Summary completed cleanly without load_old_session offered."}},
+				Parts: []*genai.Part{{Text: "Summary completed cleanly with load_old_session denied."}},
 			},
 		}, nil)
 	}
 }
 
-func TestLoadOldSession_NotOfferedDuringCompactionAndReminderBehavior(t *testing.T) {
-	// 1. With git repo: load_old_session is NOT offered in CompactionAgent's tool
-	// declarations (while other built-ins stay declared per D45), and compaction
-	// appends the reminder line to both default notice and custom notice, but NOT when off.
+func TestLoadOldSession_CompactionPreservesToolsAndDeniesCallAndReminderBehavior(t *testing.T) {
+	// 1. With git repo: normal and compaction requests carry identical tool declarations
+	// (including load_old_session, preserving D45 cache-prefix identity), while calling
+	// load_old_session during compaction is denied by the compaction callback and creates
+	// no scratchpad entry. Also checks the reminder line on default, custom, off, and non-git.
 	_, agentDir := initTestGitAgent(t)
 	baseTime := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
 
@@ -689,7 +703,7 @@ func TestLoadOldSession_NotOfferedDuringCompactionAndReminderBehavior(t *testing
 		{Content: *genai.NewContentFromText("reply two", "model"), Seq: 4},
 	})
 	commitAgentSnapshot(t, agentDir, "user\nAGENT2AGENT: {}", baseTime)
-	// Seed one prior compaction so load_old_session WOULD succeed if it were offered
+	// Seed one prior compaction so load_old_session WOULD succeed if it were not denied
 	commitAgentSnapshot(t, agentDir, "compact\nAGENT2AGENT: {}", baseTime.Add(time.Minute))
 	writePersistedSession(t, agentDir, []PersistedTurn{
 		{Content: *genai.NewContentFromText("turn one", "user"), Seq: 1},
@@ -707,28 +721,57 @@ func TestLoadOldSession_NotOfferedDuringCompactionAndReminderBehavior(t *testing
 	if !ok {
 		t.Fatalf("expected load_old_session in toolMap for normal turns")
 	}
-	getTool, ok := toolMap["get_scratchpad"]
-	if !ok {
-		t.Fatalf("expected get_scratchpad in toolMap")
+	var toolsList []tool.Tool
+	for _, tl := range toolMap {
+		toolsList = append(toolsList, tl)
+	}
+	sort.Slice(toolsList, func(i, j int) bool { return toolsList[i].Name() < toolsList[j].Name() })
+
+	// Capture the exact tool declarations sent on a normal turn.
+	runtimeCfg := &RuntimeConfig{ContextWindow: 100000}
+	normalStub := &loadOldSessionCompactionStub{}
+	normalAgent, err := BuildADKAgentWithConfig("agent", "system", DefaultMaxToolTurns, runtimeCfg, normalStub, toolsList...)
+	if err != nil {
+		t.Fatalf("build normal agent: %v", err)
+	}
+	sessSvc := session.InMemoryService()
+	createdSess, err := sessSvc.Create(context.Background(), &session.CreateRequest{
+		AppName:   "wackypub",
+		UserID:    "user",
+		SessionID: "normal-tools-check",
+	})
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	normalRunner, err := runner.New(runner.Config{AppName: "wackypub", Agent: normalAgent, SessionService: sessSvc})
+	if err != nil {
+		t.Fatalf("runner.New: %v", err)
+	}
+	for _, err := range normalRunner.Run(context.Background(), "user", createdSess.Session.ID(), genai.NewContentFromText("hi", "user"), agent.RunConfig{}) {
+		if err != nil {
+			t.Fatalf("normal run: %v", err)
+		}
 	}
 
-	stub := &loadOldSessionCompactionStub{}
-	runtimeCfg := &RuntimeConfig{ContextWindow: 100000}
-	compacted, denials, err := compactionRunWithToolDenied(t, agentDir, runtimeCfg, stub, loadTool, getTool)
+	// Now run compaction with the same toolsList: declarations must be byte-identical to
+	// the normal request, and an attempted call to load_old_session must be denied.
+	compactStub := &loadOldSessionCompactionStub{tryCallOnFirstTurn: true}
+	compacted, denials, err := compactionRunWithToolDenied(t, agentDir, runtimeCfg, compactStub, toolsList...)
 	if err != nil {
 		t.Fatalf("compaction failed: %v", err)
 	}
 	if !compacted {
 		t.Fatalf("expected compaction to occur")
 	}
-	if stub.offeredOldSess {
-		t.Fatalf("load_old_session MUST NOT be offered during compaction (declared tools: %v)", stub.declaredTools)
+	if !strings.Contains(string(normalStub.firstToolsJSON), LoadOldSessionToolName) {
+		t.Fatalf("normal request tools missing %s: %s", LoadOldSessionToolName, string(normalStub.firstToolsJSON))
 	}
-	if !stub.offeredOtherTool {
-		t.Fatalf("expected other tools (get_scratchpad) to remain declared during compaction, got %v", stub.declaredTools)
+	if !reflect.DeepEqual(normalStub.firstToolsJSON, compactStub.firstToolsJSON) {
+		t.Fatalf("compaction tool declarations differ from normal turn (breaks D45 cache prefix):\nnormal:  %s\ncompact: %s",
+			string(normalStub.firstToolsJSON), string(compactStub.firstToolsJSON))
 	}
-	if denials != 0 {
-		t.Fatalf("expected 0 tool denials, got %d", denials)
+	if denials != 1 || !compactStub.sawDenial {
+		t.Fatalf("expected load_old_session call during compaction to be denied (denials=%d, sawDenial=%v)", denials, compactStub.sawDenial)
 	}
 	items, count, _, err := ListScratchpads(agentDir)
 	if err != nil {

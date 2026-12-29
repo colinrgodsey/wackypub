@@ -388,7 +388,7 @@ func BuildADKAgentWithConfigAndTrackerForCompaction(agentID string, renderedProm
 			}
 			return map[string]any{"result": "denied: tools are unavailable during compaction"}, nil
 		},
-	}, nil, filterCompactionTools(tools)...)
+	}, nil, tools...)
 }
 
 // BuildADKAgentWithConfigAndTrackerForCompactionWithSink is the compaction variant with a
@@ -414,7 +414,7 @@ func BuildADKAgentWithConfigAndTrackerForCompactionWithSink(agentID string, rend
 			}
 			return map[string]any{"result": "denied: tools are unavailable during compaction"}, nil
 		},
-	}, nil, filterCompactionTools(tools)...)
+	}, nil, tools...)
 }
 
 // toolInvocationSig returns a stable signature for a tool invocation so the announce (Before
