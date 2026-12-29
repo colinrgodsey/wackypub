@@ -52,11 +52,11 @@ func newCLIDiffWorkspace(t *testing.T) (wsDir, beforeID, afterID string) {
 		t.Fatalf("mkdir agent dir: %v", err)
 	}
 
-	before, err := adkAgent.CreateScratchpad(agentDir, "keep\nreplace me\nkeep too", "cli_test")
+	before, err := adkAgent.CreateScratchpad(agentDir, "keep\nreplace me\nkeep too", "cli_test", true)
 	if err != nil {
 		t.Fatalf("create before entry: %v", err)
 	}
-	after, err := adkAgent.CreateScratchpad(agentDir, "keep\nreplaced\nkeep too", "cli_test")
+	after, err := adkAgent.CreateScratchpad(agentDir, "keep\nreplaced\nkeep too", "cli_test", true)
 	if err != nil {
 		t.Fatalf("create after entry: %v", err)
 	}
@@ -112,11 +112,11 @@ func TestScratchpadDiffCLIIdenticalEntriesPrintNothing(t *testing.T) {
 	if err := os.MkdirAll(agentDir, 0o755); err != nil {
 		t.Fatalf("mkdir agent dir: %v", err)
 	}
-	first, err := adkAgent.CreateScratchpad(agentDir, "same\ncontent", "cli_test")
+	first, err := adkAgent.CreateScratchpad(agentDir, "same\ncontent", "cli_test", true)
 	if err != nil {
 		t.Fatalf("create first entry: %v", err)
 	}
-	second, err := adkAgent.CreateScratchpad(agentDir, "same\ncontent", "cli_test")
+	second, err := adkAgent.CreateScratchpad(agentDir, "same\ncontent", "cli_test", true)
 	if err != nil {
 		t.Fatalf("create second entry: %v", err)
 	}

@@ -13,7 +13,7 @@ func TestSearchScratchpadSmartCase(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := "Hello world\nsecond line\n"
-	ent, err := CreateScratchpad(agentDir, body, "test")
+	ent, err := CreateScratchpad(agentDir, body, "test", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestSearchScratchpadRegexSmartCase(t *testing.T) {
 	if err := os.MkdirAll(agentDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ent, err := CreateScratchpad(agentDir, "hello world\n", "test")
+	ent, err := CreateScratchpad(agentDir, "hello world\n", "test", true)
 	if err != nil {
 		t.Fatal(err)
 	}

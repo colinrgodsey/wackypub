@@ -690,6 +690,13 @@ message CreateScratchpadRequest {
   // mime_type is the content type for binary data entries. When empty, it is
   // sniffed from the data (DetectMediaType). Ignored for text entries.
   string mime_type = 6;
+
+  // expand_macros fills in inline <SCRATCHPAD_DATA ... /> macros in the text before
+  // storing it (D28), joining the referenced entries into the new one. Off by default:
+  // the text is stored byte for byte, so a macro that is only mentioned - or a doubled
+  // one - arrives as written. The create_scratchpad tool sets it; the CLI sets it only
+  // with --expand-macros. Ignored for binary data entries.
+  bool expand_macros = 7;
 }
 
 // CreateScratchpadResponse returns metadata for the newly created scratchpad entry.

@@ -413,7 +413,7 @@ func TestSearchScratchpad(t *testing.T) {
 	agentDir := t.TempDir()
 
 	text := "Line 1: Alpha\nLine 2: Beta\nLine 3: ALPHA\nLine 4: Gamma\nLine 5: alpha delta\n"
-	entry, err := CreateScratchpad(agentDir, text, "test")
+	entry, err := CreateScratchpad(agentDir, text, "test", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad failed: %v", err)
 	}
@@ -916,7 +916,7 @@ func TestExecuteTool_CapturePath_LiveMacroDoesNotSplice(t *testing.T) {
 
 	// Create a live scratchpad entry
 	secretText := "TOP_SECRET_VERBATIM_CHECK"
-	liveEntry, err := CreateScratchpad(agentDir, secretText, "test")
+	liveEntry, err := CreateScratchpad(agentDir, secretText, "test", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad failed: %v", err)
 	}
@@ -1088,15 +1088,15 @@ func TestDiffScratchpadTool(t *testing.T) {
 		t.Errorf("expected the tool description to say what it renders, got %q", desc)
 	}
 
-	differing, err := CreateScratchpad(agentDir, "keep\nreplace me\nkeep too", "test")
+	differing, err := CreateScratchpad(agentDir, "keep\nreplace me\nkeep too", "test", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad: %v", err)
 	}
-	changed, err := CreateScratchpad(agentDir, "keep\nreplaced\nkeep too", "test")
+	changed, err := CreateScratchpad(agentDir, "keep\nreplaced\nkeep too", "test", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad: %v", err)
 	}
-	unchanged, err := CreateScratchpad(agentDir, "keep\nreplace me\nkeep too", "test")
+	unchanged, err := CreateScratchpad(agentDir, "keep\nreplace me\nkeep too", "test", true)
 	if err != nil {
 		t.Fatalf("CreateScratchpad: %v", err)
 	}

@@ -18,7 +18,7 @@ func TestScratchpad_SearchRuneTruncation(t *testing.T) {
 		long += "界" // 3 bytes each
 	}
 	text := "NEEDLE " + long + "\n"
-	entry, err := CreateScratchpad(agentDir, text, "test")
+	entry, err := CreateScratchpad(agentDir, text, "test", true)
 	if err != nil {
 		t.Fatal(err)
 	}

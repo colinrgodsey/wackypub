@@ -405,7 +405,7 @@ func TestMCPCLIAddMediaAndLargeOutput(t *testing.T) {
 		t.Fatalf("add-media failed: %+v", result)
 	}
 
-	largeEntry, err := adkAgent.CreateScratchpad(filepath.Join(s.wsDir, s.agentID), strings.Repeat("x", 300*1024), "test")
+	largeEntry, err := adkAgent.CreateScratchpad(filepath.Join(s.wsDir, s.agentID), strings.Repeat("x", 300*1024), "test", true)
 	if err != nil {
 		t.Fatal(err)
 	}

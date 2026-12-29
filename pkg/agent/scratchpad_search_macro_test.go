@@ -43,7 +43,7 @@ func TestScratchpad_SearchAfterMacroLookalikeCreate(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			entry, err := CreateScratchpad(agentDir, tc.create, "test")
+			entry, err := CreateScratchpad(agentDir, tc.create, "test", true)
 			if err != nil {
 				t.Fatal(err)
 			}

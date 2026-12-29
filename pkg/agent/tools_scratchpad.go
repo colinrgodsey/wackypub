@@ -87,7 +87,8 @@ func registerScratchpadTools(agentDir string, addTool func(tool.Tool)) error {
 		Name:        "create_scratchpad",
 		Description: "Store a text payload in a persistent, session-level scratchpad entry. Returns a freshly generated 8-character pronounceable slug ID (e.g. katoruvo).",
 	}, func(ctx agent.Context, args CreateScratchpadArgs) (CreateScratchpadResult, error) {
-		entry, err := CreateScratchpad(agentDir, args.Text, "create_scratchpad")
+		// The tool is for joining entries without reading them, so it fills in macros (D28).
+		entry, err := CreateScratchpad(agentDir, args.Text, "create_scratchpad", true)
 		if err != nil {
 			return CreateScratchpadResult{}, fmt.Errorf("failed to create scratchpad entry: %w", err)
 		}

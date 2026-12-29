@@ -1184,6 +1184,10 @@ Arguments:
   agent_id   Required. Identifies the agent directory (<ws_dir>/<agent_id>).
   message    The text to store. Can also be supplied via --message flag or piped in on stdin.
 
+The text is stored exactly as given: a <SCRATCHPAD_DATA ... /> macro in it is kept as
+written, not filled in. Pass --expand-macros to fill in macros from the agent's own
+scratchpad before storing (the create_scratchpad tool always does).
+
 Atomic and collision-safe across processes. Automatically evicts the entry with the oldest mtime if capacity (300) is exceeded.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		wsDir, err := GetWorkspaceDir()
@@ -1248,6 +1252,7 @@ Atomic and collision-safe across processes. Automatically evicts the entry with 
 			AgentId:      agentID,
 			CreatedBy:    "cli",
 			WorkspaceDir: wsDir,
+			ExpandMacros: scratchpadExpandMacros,
 		}
 		if len(binData) > 0 {
 			req.Data = binData
@@ -1273,8 +1278,9 @@ Atomic and collision-safe across processes. Automatically evicts the entry with 
 }
 
 var (
-	scratchpadSkipLines int
-	scratchpadNumLines  int
+	scratchpadSkipLines    int
+	scratchpadNumLines     int
+	scratchpadExpandMacros bool
 )
 
 var scratchpadReadCmd = &cobra.Command{
@@ -1873,6 +1879,7 @@ func init() {
 	agentCompactCmd.Flags().BoolVar(&compactForceMajor, "force-major", false, "Force a major (full-rewrite) pass regardless of the cycle counters major-compact-every schedule")
 	agentCompactCmd.Flags().Float64Var(&compactPct, "compact-pct", 0, "Override compact-pct from COMPACT.md for this invocation only: percent of session tokens to archive, 1-100")
 	scratchpadCreateCmd.Flags().StringVar(&messageFlag, "message", "", "Scratchpad text payload")
+	scratchpadCreateCmd.Flags().BoolVar(&scratchpadExpandMacros, "expand-macros", false, "Fill in <SCRATCHPAD_DATA ... /> macros from this agent's scratchpad before storing (default: store the text exactly as given)")
 
 	scratchpadReadCmd.Flags().IntVar(&scratchpadSkipLines, "skip-lines", 0, "Number of lines to skip from start of entry")
 	scratchpadReadCmd.Flags().IntVar(&scratchpadNumLines, "num-lines", 0, "Maximum number of lines to return")
