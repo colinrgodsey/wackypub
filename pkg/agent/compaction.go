@@ -1171,6 +1171,9 @@ func CheckAndCompactSessionWithFallback(ctx context.Context, agentDir string, ru
 	var pTurns []PersistedTurn
 	pTurns = append(pTurns, survivingTurns...)
 	if len(remainingTurns) > 0 && notice != "" {
+		if canLoadOldSession(agentDir) && !strings.Contains(notice, LoadOldSessionToolName) {
+			notice = notice + "\n" + oldSessionCompactionReminder
+		}
 		noticeTurn := genai.NewContentFromText(FormatCompactionNotice(notice), "user")
 		pTurns = append(pTurns, PersistedTurn{
 			Content: genai.Content{Role: "user", Parts: noticeTurn.Parts},
