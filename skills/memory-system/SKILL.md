@@ -40,7 +40,7 @@ IDENTITY, SOUL, and USER may be updated when warranted - but always tell the use
 
 ## New Session or After Compaction
 
-At the start of every new session, and again after any compaction (compaction loses procedural notes that only live on disk): read `TOOLS.md`, `WORKBOOK.md`, and today's + yesterday's `memory/YYYY-MM-DD.md`. Do not ask permission - just do it.
+At the start of every new session, and again after any compaction (compaction loses procedural notes that only live on disk): read `TOOLS.md`, `WORKBOOK.md`, and today's + yesterday's `memory/YYYY-MM-DD.md`. Do not ask permission - just do it. If `load_old_session` is available and a detail was dropped by compaction, look it up there before guessing, and don't load it as a habit.
 
 ## Write It Down
 

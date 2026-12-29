@@ -34,7 +34,7 @@ type ExecToolArgs struct {
 	Stdin string            `json:"stdin,omitempty" jsonschema_description:"Optional stdin template string to pipe into the command (supports inline <SCRATCHPAD_DATA id=\"X\" /> macros)"`
 }
 
-// BuildFolderAgentTools constructs ADK functiontool instances for built-in tools (create_scratchpad, get_scratchpad, list_scratchpads, search_scratchpad, delete_scratchpad, diff_scratchpad)
+// BuildFolderAgentTools constructs ADK functiontool instances for built-in tools (create_scratchpad, get_scratchpad, list_scratchpads, search_scratchpad, delete_scratchpad, diff_scratchpad, plus load_old_session when the agent folder has its own git repo)
 // and a single generic run_command tool covering executables discovered under <agent_dir>/tools/.
 func BuildFolderAgentTools(agentDir string, commandTimeoutSeconds ...int) (map[string]tool.Tool, []*genai.FunctionDeclaration, error) {
 	return BuildFolderAgentToolsWithA2A(agentDir, nil, commandTimeoutSeconds...)
@@ -66,6 +66,9 @@ func BuildFolderAgentToolsWithA2A(agentDir string, a2aMeta *A2AMetadata, command
 		return nil, nil, err
 	}
 	if err := registerSkillTools(agentDir, a2aMeta, timeoutSeconds, addTool); err != nil {
+		return nil, nil, err
+	}
+	if err := registerSessionHistoryTools(agentDir, addTool); err != nil {
 		return nil, nil, err
 	}
 
