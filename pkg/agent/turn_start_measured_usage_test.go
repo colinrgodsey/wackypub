@@ -124,10 +124,160 @@ func TestTurnStartCompactedUsageRecordDoesNotCompact(t *testing.T) {
 func TestTurnStartInMemoryTrackerUsageCompacts(t *testing.T) {
 	fa, callCount, srv := setupMeasuredUsageWorld(t, nil, 90)
 	defer srv.Close()
+	// A realistic post-turn tracker: one call made, prompt and total both
+	// recorded. The compaction that follows must start from a reset
+	// tracker, or ModelCalls >= 2 would hijack its first model call.
+	if fa.UsageTracker != nil {
+		fa.UsageTracker.ModelCalls = 1
+		fa.UsageTracker.LastPromptTokens = 90
+	}
+	resp, err := fa.GenerateTurn(context.Background())
+	if err != nil {
+		t.Fatalf("GenerateTurn failed: %v", err)
+	}
+	if !strings.Contains(resp, "Ready after measured-usage compaction.") {
+		t.Errorf("expected generation response, got: %q", resp)
+	}
+	if *callCount != 2 {
+		t.Errorf("expected 2 calls (compaction before call 1, then generation), got: %d", *callCount)
+	}
+}
+
+func TestTurnStartPromptTokensOnlyFallbackCompacts(t *testing.T) {
+	fa, callCount, srv := setupMeasuredUsageWorld(t, &LastUsageRecord{PromptTokens: 90, TotalTokens: 0, Timestamp: time.Now()}, 0)
+	defer srv.Close()
 	if _, err := fa.GenerateTurn(context.Background()); err != nil {
 		t.Fatalf("GenerateTurn failed: %v", err)
 	}
 	if *callCount != 2 {
 		t.Errorf("expected 2 calls (compaction before call 1, then generation), got: %d", *callCount)
+	}
+}
+
+func TestTurnStartMissingUsageRecordFallsBackToEstimate(t *testing.T) {
+	fa, callCount, srv := setupMeasuredUsageWorld(t, nil, 0)
+	defer srv.Close()
+	if _, err := fa.GenerateTurn(context.Background()); err != nil {
+		t.Fatalf("GenerateTurn failed: %v", err)
+	}
+	if *callCount != 1 {
+		t.Errorf("expected 1 call (small session, no measured reading), got: %d", *callCount)
+	}
+}
+
+func TestTurnStartNewInputPushesSessionOverBudget(t *testing.T) {
+	// The persisted reading is from the previous turn and below budget.
+	// A large user turn appended since then must still trip the guard via
+	// the calibrated estimate of the current session - the stale low
+	// reading must not undercut it.
+	fa, callCount, srv := setupMeasuredUsageWorld(t, &LastUsageRecord{TotalTokens: 10, Timestamp: time.Now()}, 0)
+	defer srv.Close()
+	turns, err := ReadSessionTurns(fa.AgentDir)
+	if err != nil {
+		t.Fatalf("ReadSessionTurns failed: %v", err)
+	}
+	turns = append(turns, genai.NewContentFromText(strings.Repeat("word ", 200), "user"))
+	if err := WriteSessionTurns(fa.AgentDir, turns); err != nil {
+		t.Fatalf("WriteSessionTurns failed: %v", err)
+	}
+	resp, err := fa.GenerateTurn(context.Background())
+	if err != nil {
+		t.Fatalf("GenerateTurn failed: %v", err)
+	}
+	if !strings.Contains(resp, "Ready after measured-usage compaction.") {
+		t.Errorf("expected generation response after compaction, got: %q", resp)
+	}
+	if *callCount != 2 {
+		t.Errorf("expected 2 calls (compaction before call 1, then generation), got: %d", *callCount)
+	}
+}
+
+// Two real turns on one FolderAgent. Turn 1 finishes over budget, so the
+// post-turn check compacts. Turn 2 must generate directly: the compaction
+// call's own usage must not be left in the tracker to trigger a spurious
+// second compaction (and the tracker must be reset before any compaction
+// call, or its call count hijacks the compaction itself).
+func TestTwoTurnsPostTurnCompactionDoesNotDoubleCompact(t *testing.T) {
+	wsDir := t.TempDir()
+	agentID := "two-turn-bot"
+	agentDir := filepath.Join(wsDir, agentID)
+	if err := os.MkdirAll(agentDir, 0755); err != nil {
+		t.Fatalf("failed creating agent dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "AGENTS.md"), []byte("System prompt"), 0644); err != nil {
+		t.Fatalf("failed to write AGENTS.md: %v", err)
+	}
+	if err := WriteSessionTurns(agentDir, []*genai.Content{
+		genai.NewContentFromText("first question", "user"),
+	}); err != nil {
+		t.Fatalf("WriteSessionTurns failed: %v", err)
+	}
+
+	var mu sync.Mutex
+	var callCount int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		callCount++
+		c := callCount
+		mu.Unlock()
+		contents := map[int32]string{
+			1: "Turn one answer.",
+			2: "- Post-turn summary.",
+			3: "Turn two answer.",
+		}
+		content, ok := contents[c]
+		if !ok {
+			content = "Unexpected extra call."
+		}
+		body, _ := json.Marshal(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": content}, "finish_reason": "stop"}},
+			"usage":   map[string]any{"prompt_tokens": 85, "completion_tokens": 5, "total_tokens": 90},
+		})
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, string(body))
+	}))
+	defer srv.Close()
+
+	runtimeData, _ := json.Marshal(&RuntimeConfig{Provider: "openai", Model: "test-model", Endpoint: srv.URL, ContextWindow: 100})
+	if err := os.WriteFile(filepath.Join(agentDir, "runtime.json"), runtimeData, 0644); err != nil {
+		t.Fatalf("failed to write runtime.json: %v", err)
+	}
+	fa, err := LoadFolderAgent(wsDir, agentID, DefaultMaxToolTurns)
+	if err != nil {
+		t.Fatalf("LoadFolderAgent failed: %v", err)
+	}
+
+	resp, err := fa.GenerateTurn(context.Background())
+	if err != nil {
+		t.Fatalf("Turn 1 failed: %v", err)
+	}
+	if !strings.Contains(resp, "Turn one answer.") {
+		t.Errorf("expected Turn 1 answer, got: %q", resp)
+	}
+
+	turns, err := ReadSessionTurns(agentDir)
+	if err != nil {
+		t.Fatalf("ReadSessionTurns failed: %v", err)
+	}
+	turns = append(turns, genai.NewContentFromText("second question", "user"))
+	if err := WriteSessionTurns(agentDir, turns); err != nil {
+		t.Fatalf("WriteSessionTurns failed: %v", err)
+	}
+	resp, err = fa.GenerateTurn(context.Background())
+	if err != nil {
+		t.Fatalf("Turn 2 failed: %v", err)
+	}
+	if !strings.Contains(resp, "Turn two answer.") {
+		t.Errorf("expected Turn 2 answer (no spurious compaction), got: %q", resp)
+	}
+	mu.Lock()
+	count := callCount
+	mu.Unlock()
+	// Turn 2's own post-turn check compacts again (its usage is also 90),
+	// which is the 4th call - expected. A double-compaction *before* Turn 2
+	// would have made call 3 the compaction and the response check above
+	// would have failed.
+	if count != 4 {
+		t.Errorf("expected exactly 4 calls (turn 1, post-turn compaction, turn 2, post-turn compaction), got: %d", count)
 	}
 }
