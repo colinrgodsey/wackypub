@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -47,6 +48,22 @@ var compactionRefusalPrefixes = []string{
 	"i cannot", "i can't", "i am unable", "i'm unable", "i'm sorry", "i am sorry", "as an ai",
 }
 
+// budgetStopResponsePattern matches the whole budget-stop synthetic response
+// (see BeforeModelCallbacks) and nothing else: the bracketed message with
+// its optional "Send another message ..." hint suffix. Case-insensitive
+// and dot-all so the hint and the message body may span lines.
+var budgetStopResponsePattern = regexp.MustCompile(`(?is)^\[accumulated tool context reached .* - stopping turn early to allow session compaction\.?(\s*send another message[^\]]*)?\]$`)
+
+// rejectedOutputPreview returns the first 200 characters of a rejected
+// compaction output for the degenerate-output warning, so the next case
+// can be seen without rerunning the compaction.
+func rejectedOutputPreview(addendum string) string {
+	if r := []rune(addendum); len(r) > 200 {
+		return string(r[:200])
+	}
+	return addendum
+}
+
 // validateCompactionOutput reports whether addendum is usable output for this pass, or an
 // error describing why it is degenerate. A minor (append) pass's output is validated lightly -
 // a short bullet like "* nothing new" is completely legitimate output, not a bug. A major
@@ -59,7 +76,10 @@ func validateCompactionOutput(addendum string, isMajor bool) error {
 		return fmt.Errorf("empty output")
 	}
 	lower := strings.ToLower(trimmed)
-	if strings.Contains(lower, "stopping turn early to allow session compaction") || strings.HasPrefix(lower, "[accumulated tool context reached") {
+	// Reject only when the output IS the budget-stop synthetic response and
+	// nothing else. A real summary that quotes the message (e.g. an agent
+	// that just worked on the budget-stop text itself) is usable output.
+	if budgetStopResponsePattern.MatchString(trimmed) {
 		return fmt.Errorf("budget-stop synthetic response is not a compaction summary")
 	}
 	if !isMajor {
@@ -1050,7 +1070,7 @@ func CheckAndCompactSessionWithFallback(ctx context.Context, agentDir string, ru
 			// giving up on this level.
 			if valErr := validateCompactionOutput(attemptAddendum, isMajor); valErr != nil {
 				degenerateErr = valErr
-				fmt.Fprintf(os.Stderr, "Warning: compaction backend %s produced degenerate output on attempt %d/%d: %v\n", backendName(levelCfg), attempt+1, maxCompactionOutputRetries+1, valErr)
+				fmt.Fprintf(os.Stderr, "Warning: compaction backend %s produced degenerate output on attempt %d/%d: %v\n  rejected output (first 200 chars): %q\n", backendName(levelCfg), attempt+1, maxCompactionOutputRetries+1, valErr, rejectedOutputPreview(attemptAddendum))
 				continue
 			}
 

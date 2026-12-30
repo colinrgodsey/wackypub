@@ -209,6 +209,7 @@ func TestCompactionDegenerateOutput_MinorPassAcceptsShortBullet(t *testing.T) {
 // Unit-level coverage for validateCompactionOutput itself, independent of the full
 // compaction plumbing above.
 func TestValidateCompactionOutput(t *testing.T) {
+	budgetStop := "[Accumulated tool context reached ~392725 tokens (measured by provider; exceeding 385952 budget threshold for 400000 contextWindow) - stopping turn early to allow session compaction.]"
 	cases := []struct {
 		name    string
 		output  string
@@ -222,6 +223,13 @@ func TestValidateCompactionOutput(t *testing.T) {
 		{"long major accepted", strings.Repeat("real consolidated content ", 5), true, false},
 		{"refusal major rejected", "I cannot summarize this conversation for you.", true, true},
 		{"refusal-looking text is fine for minor", "I cannot believe how much got done today", false, false},
+		{"bare budget-stop rejected", budgetStop, false, true},
+		{"bare budget-stop with hint rejected", strings.Replace(budgetStop, "]", ` Send another message (e.g. "continue") to proceed.]`, 1), false, true},
+		{"budget-stop quoted at start passes", budgetStop + " - this is the message the agent spent the round on.", false, false},
+		{"budget-stop quoted in middle passes", "Worked on the budget-stop text today: " + budgetStop + " and shipped the fix.", false, false},
+		{"budget-stop quoted at end passes", "Worked on the budget-stop text today and shipped the fix, quoted for context: " + budgetStop, false, false},
+		{"budget-stop quoted in major passes", "- Consolidated document.\n- Worked on the budget-stop text: " + budgetStop + "\n- Shipped the fix.", true, false},
+		{"bare budget-stop rejected for major too", budgetStop, true, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
