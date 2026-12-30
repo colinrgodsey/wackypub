@@ -1926,14 +1926,17 @@ func (s *AgentSDK) CompactSession(ctx context.Context, req *agentv1.CompactSessi
 		if maxToolTurns <= 0 {
 			maxToolTurns = DefaultMaxToolTurns
 		}
-		adkAgent, err := BuildADKAgentWithConfig(agentID, expandedPrompt, maxToolTurns, overrideRuntimeCfg, overrideLLMModel)
+		// Compaction agent, not an ordinary-turn agent: the mid-turn budget guard
+		// must never answer for it (see buildADKAgentWithConfigAndTracker).
+		var primaryDenials int64
+		adkAgent, err := BuildADKAgentWithConfigAndTrackerForCompaction(agentID, expandedPrompt, maxToolTurns, overrideRuntimeCfg, overrideLLMModel, agentDir, nil, &primaryDenials)
 		if err != nil {
 			return nil, fmt.Errorf("failed to build disposable ADK agent for compaction of %s: %w", agentID, err)
 		}
 
 		loadCompactionAgent := func(cfg *RuntimeConfig) (agent.Agent, *int64, error) {
 			if cfg == overrideRuntimeCfg {
-				return adkAgent, nil, nil
+				return adkAgent, &primaryDenials, nil
 			}
 			// Fallback levels of an explicit runtime_path: build the same no-tools disposable
 			// compaction agent from that level's config so the chain walk works here too.
@@ -1941,11 +1944,12 @@ func (s *AgentSDK) CompactSession(ctx context.Context, req *agentv1.CompactSessi
 			if err != nil {
 				return nil, nil, err
 			}
-			fallbackAgent, err := BuildADKAgentWithConfig(agentID, expandedPrompt, maxToolTurns, cfg, fallbackModel)
+			var fallbackDenials int64
+			fallbackAgent, err := BuildADKAgentWithConfigAndTrackerForCompaction(agentID, expandedPrompt, maxToolTurns, cfg, fallbackModel, agentDir, nil, &fallbackDenials)
 			if err != nil {
 				return nil, nil, fmt.Errorf("failed to build disposable ADK agent for compaction fallback of %s: %w", agentID, err)
 			}
-			return fallbackAgent, nil, nil
+			return fallbackAgent, &fallbackDenials, nil
 		}
 		compacted, err = CheckAndCompactSessionWithFallback(ctx, agentDir, overrideRuntimeCfg, loadCompactionAgent, force, req.GetForceMajor(), cfgOverride)
 		if err != nil {
