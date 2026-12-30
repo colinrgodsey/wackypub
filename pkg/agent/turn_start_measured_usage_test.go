@@ -285,6 +285,13 @@ func TestTwoTurnsPostTurnCompactionDoesNotDoubleCompact(t *testing.T) {
 // caused the early stop must already be on disk, or the next turn starts
 // on the full session again. A fresh FolderAgent on the same folder must
 // then compact before its first call.
+
+// Early stop through the real GenerateTurn path: call 1 returns a tool
+// call reporting 85 prompt tokens (over the 80 mid-turn stop), so
+// compactForContinuation runs and its compaction call blocks. Cancelling
+// there must still leave the 90-token reading on disk - persist happens
+// before the tracker reset - and a fresh FolderAgent must compact before
+// its first call.
 func TestEarlyStopCompactionCancelledLeavesMeasurementOnDisk(t *testing.T) {
 	wsDir := t.TempDir()
 	agentID := "early-stop-bot"
@@ -292,32 +299,57 @@ func TestEarlyStopCompactionCancelledLeavesMeasurementOnDisk(t *testing.T) {
 	if err := os.MkdirAll(agentDir, 0755); err != nil {
 		t.Fatalf("failed creating agent dir: %v", err)
 	}
+	toolsDir := filepath.Join(agentDir, "tools")
+	if err := os.MkdirAll(toolsDir, 0755); err != nil {
+		t.Fatalf("failed creating tools dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(toolsDir, "test_tool.sh"), []byte("#!/bin/sh\necho 'done'\n"), 0755); err != nil {
+		t.Fatalf("failed to write tool script: %v", err)
+	}
 	if err := os.WriteFile(filepath.Join(agentDir, "AGENTS.md"), []byte("System prompt"), 0644); err != nil {
 		t.Fatalf("failed to write AGENTS.md: %v", err)
 	}
 	if err := WriteSessionTurns(agentDir, []*genai.Content{
-		genai.NewContentFromText("first question", "user"),
+		genai.NewContentFromText("run the tool", "user"),
 	}); err != nil {
 		t.Fatalf("WriteSessionTurns failed: %v", err)
 	}
 
 	var mu sync.Mutex
 	var callCount int32
+	compactionStarted := make(chan struct{})
+	releaseCompaction := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		callCount++
 		c := callCount
 		mu.Unlock()
-		content := "- Early stop summary."
-		if c > 1 {
-			content = "Answer after the cancelled compaction."
-		}
-		body, _ := json.Marshal(map[string]any{
-			"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": content}, "finish_reason": "stop"}},
-			"usage":   map[string]any{"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40},
-		})
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, string(body))
+		switch c {
+		case 1:
+			body := fmt.Sprintf(`{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call_%d","type":"function","function":{"name":"test_tool.sh","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":85,"completion_tokens":5,"total_tokens":90}}`, c)
+			io.WriteString(w, body)
+		case 2:
+			close(compactionStarted)
+			<-releaseCompaction
+			body, _ := json.Marshal(map[string]any{
+				"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "- Early stop summary."}, "finish_reason": "stop"}},
+				"usage":   map[string]any{"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40},
+			})
+			io.WriteString(w, string(body))
+		case 3:
+			body, _ := json.Marshal(map[string]any{
+				"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "- Fresh summary after kill."}, "finish_reason": "stop"}},
+				"usage":   map[string]any{"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40},
+			})
+			io.WriteString(w, string(body))
+		default:
+			body, _ := json.Marshal(map[string]any{
+				"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "Answer after the cancelled compaction."}, "finish_reason": "stop"}},
+				"usage":   map[string]any{"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40},
+			})
+			io.WriteString(w, string(body))
+		}
 	}))
 	defer srv.Close()
 
@@ -329,21 +361,22 @@ func TestEarlyStopCompactionCancelledLeavesMeasurementOnDisk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadFolderAgent failed: %v", err)
 	}
-	// The last model call read 90 tokens (over the 80 budget) - that is
-	// what caused the early stop.
-	if fa.UsageTracker != nil {
-		fa.UsageTracker.LastPromptTokens = 90
-		fa.UsageTracker.LastTotalTokens = 90
-	}
 
-	// Cancelled compaction: the caller disconnects as soon as it starts.
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	fa.compactForContinuation(ctx, func(string, error) bool { return true })
-
-	if _, _, total := fa.UsageTracker.LastUsage(); total != 0 {
-		t.Errorf("expected tracker reset after the cancelled compaction, got total %d", total)
+	done := make(chan error, 1)
+	go func() {
+		_, err := fa.GenerateTurn(ctx)
+		done <- err
+	}()
+	select {
+	case <-compactionStarted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("early-stop compaction never started")
 	}
+	cancel()
+	releaseCompaction <- struct{}{}
+	<-done
+
 	rec, err := ReadLastUsage(agentDir)
 	if err != nil {
 		t.Fatalf("ReadLastUsage failed: %v", err)
@@ -353,6 +386,14 @@ func TestEarlyStopCompactionCancelledLeavesMeasurementOnDisk(t *testing.T) {
 	}
 
 	// A fresh FolderAgent on the same folder must compact before call 1.
+	turns, err := ReadSessionTurns(agentDir)
+	if err != nil {
+		t.Fatalf("ReadSessionTurns failed: %v", err)
+	}
+	turns = append(turns, genai.NewContentFromText("hello again", "user"))
+	if err := WriteSessionTurns(agentDir, turns); err != nil {
+		t.Fatalf("WriteSessionTurns failed: %v", err)
+	}
 	fa2, err := LoadFolderAgent(wsDir, agentID, DefaultMaxToolTurns)
 	if err != nil {
 		t.Fatalf("LoadFolderAgent (fresh) failed: %v", err)
@@ -367,13 +408,17 @@ func TestEarlyStopCompactionCancelledLeavesMeasurementOnDisk(t *testing.T) {
 	mu.Lock()
 	count := callCount
 	mu.Unlock()
-	if count != 2 {
-		t.Errorf("expected 2 calls (compaction before call 1, then generation), got: %d", count)
+	if count != 4 {
+		t.Errorf("expected 4 calls (tool call, cancelled compaction, fresh compaction, generation), got: %d", count)
 	}
 }
 
-// A turn cancelled between two model calls leaves its last measurement
-// on disk, so the next turn's start guard sees the full session.
+// A turn cancelled between two generation calls leaves its last measurement
+// on disk via the turn-exit persist. Call 1 reports prompt 75 (below the
+// 80 mid-turn stop) and total 90 (over the next-call budget), so no
+// early-stop compaction fires; call 2 is a real generation call that blocks
+// until cancelled. Only the exit persist can write the record, and a fresh
+// FolderAgent must then compact before its first call.
 func TestTurnCancelledBetweenCallsLeavesMeasurementOnDisk(t *testing.T) {
 	wsDir := t.TempDir()
 	agentID := "cancel-between-calls-bot"
@@ -407,18 +452,31 @@ func TestTurnCancelledBetweenCallsLeavesMeasurementOnDisk(t *testing.T) {
 		c := callCount
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		if c == 1 {
-			body := fmt.Sprintf(`{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call_%d","type":"function","function":{"name":"test_tool.sh","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":85,"completion_tokens":5,"total_tokens":90}}`, c)
+		switch c {
+		case 1:
+			body := fmt.Sprintf(`{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call_%d","type":"function","function":{"name":"test_tool.sh","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":75,"completion_tokens":15,"total_tokens":90}}`, c)
 			io.WriteString(w, body)
-			return
+		case 2:
+			close(secondCallStarted)
+			<-releaseSecond
+			body, _ := json.Marshal(map[string]any{
+				"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "should not be reached"}, "finish_reason": "stop"}},
+				"usage":   map[string]any{"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40},
+			})
+			io.WriteString(w, string(body))
+		case 3:
+			body, _ := json.Marshal(map[string]any{
+				"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "- Fresh summary after cancel."}, "finish_reason": "stop"}},
+				"usage":   map[string]any{"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40},
+			})
+			io.WriteString(w, string(body))
+		default:
+			body, _ := json.Marshal(map[string]any{
+				"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "Answer after cancel."}, "finish_reason": "stop"}},
+				"usage":   map[string]any{"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40},
+			})
+			io.WriteString(w, string(body))
 		}
-		close(secondCallStarted)
-		<-releaseSecond
-		body, _ := json.Marshal(map[string]any{
-			"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "should not be reached"}, "finish_reason": "stop"}},
-			"usage":   map[string]any{"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40},
-		})
-		io.WriteString(w, string(body))
 	}))
 	defer srv.Close()
 
@@ -444,17 +502,46 @@ func TestTurnCancelledBetweenCallsLeavesMeasurementOnDisk(t *testing.T) {
 	}
 	cancel()
 	releaseSecond <- struct{}{}
-	// The mid-turn stop fires on the first call's 85-token reading, so the
-	// second HTTP call is the early-stop compaction itself; cancelling
-	// there is the case under test. The return error is whatever the
-	// aborted compaction surfaced - the record is the assertion.
 	<-done
 
+	mu.Lock()
+	if callCount != 2 {
+		mu.Unlock()
+		t.Fatalf("expected exactly 2 calls (tool call, cancelled generation call), got: %d", callCount)
+	}
+	mu.Unlock()
 	rec, err := ReadLastUsage(agentDir)
 	if err != nil {
 		t.Fatalf("ReadLastUsage failed: %v", err)
 	}
 	if rec == nil || rec.TotalTokens != 90 || rec.Compacted {
 		t.Fatalf("expected the 90-token reading left on disk by the cancelled turn, got %+v", rec)
+	}
+
+	// A fresh FolderAgent must compact before its first call.
+	turns, err := ReadSessionTurns(agentDir)
+	if err != nil {
+		t.Fatalf("ReadSessionTurns failed: %v", err)
+	}
+	turns = append(turns, genai.NewContentFromText("hello again", "user"))
+	if err := WriteSessionTurns(agentDir, turns); err != nil {
+		t.Fatalf("WriteSessionTurns failed: %v", err)
+	}
+	fa2, err := LoadFolderAgent(wsDir, agentID, DefaultMaxToolTurns)
+	if err != nil {
+		t.Fatalf("LoadFolderAgent (fresh) failed: %v", err)
+	}
+	resp, err := fa2.GenerateTurn(context.Background())
+	if err != nil {
+		t.Fatalf("fresh GenerateTurn failed: %v", err)
+	}
+	if !strings.Contains(resp, "Answer after cancel.") {
+		t.Errorf("expected generation answer, got: %q", resp)
+	}
+	mu.Lock()
+	count := callCount
+	mu.Unlock()
+	if count != 4 {
+		t.Errorf("expected 4 calls (tool call, cancelled generation, fresh compaction, generation), got: %d", count)
 	}
 }

@@ -805,7 +805,6 @@ func (fa *FolderAgent) appendDeferredImages(wsDir string, deferredScratchpadIDs 
 	return validCount
 }
 
-// checkPostTurnCompaction runs post-turn compaction if real token usage or estimated usage exceeds threshold (D68, D88).
 // persistLastUsage writes the tracker's last provider-reported usage to
 // .last_usage.json, when there is a reading to write. The turn-start guard
 // reads this record in a fresh process, so every path that can end a turn
@@ -831,6 +830,7 @@ func (fa *FolderAgent) persistLastUsage() {
 	}
 }
 
+// checkPostTurnCompaction runs post-turn compaction if real token usage or estimated usage exceeds threshold (D68, D88).
 func (fa *FolderAgent) checkPostTurnCompaction(ctx context.Context, wsDir string) {
 	if fa.RuntimeConfig == nil || fa.RuntimeConfig.ContextWindow <= 0 {
 		return
@@ -962,6 +962,11 @@ func (fa *FolderAgent) compactForContinuation(ctx context.Context, yield func(st
 	// still see the fullness that caused the early stop.
 	fa.persistLastUsage()
 	fa.UsageTracker.Reset()
+	// The compaction agent shares this tracker, so its own call writes
+	// usage back into it; clear that on the way out, or the turn-exit
+	// persist would record the compaction call's reading (and un-mark a
+	// Compacted record) as if it were generation usage.
+	defer fa.UsageTracker.Reset()
 	if overflow != nil {
 		if overflow.Budget <= 0 {
 			overflow.Budget = overflowSeedBudget(fa.RuntimeConfig, overflow)
@@ -1376,8 +1381,16 @@ func (fa *FolderAgent) generateTurnStreamWithGuard(ctx context.Context, resumabl
 	return func(yield func(string, error) bool) {
 		// Every exit from this closure - cancellation, provider error, empty
 		// response, a consumer that stopped reading - leaves the last
-		// measurement on disk for the next turn's start guard.
-		defer fa.persistLastUsage()
+		// measurement on disk for the next turn's start guard. The guard is
+		// armed only once the generation loop has reset the tracker, so a
+		// pre-turn exit (cancelled context, guard error) can never overwrite
+		// a record with stale tracker state from a previous turn.
+		loopStarted := false
+		defer func() {
+			if loopStarted {
+				fa.persistLastUsage()
+			}
+		}()
 		if ctx.Err() != nil {
 			yield("", ctx.Err())
 			return
@@ -1436,6 +1449,7 @@ func (fa *FolderAgent) generateTurnStreamWithGuard(ctx context.Context, resumabl
 			if fa.UsageTracker != nil {
 				fa.UsageTracker.Reset()
 			}
+			loopStarted = true
 
 			// Prompt & Memory Freshness: If post-turn compaction rewrote MEMORY.md,
 			// the continuation turn re-renders the system prompt before building the runner
@@ -1478,11 +1492,14 @@ func (fa *FolderAgent) generateTurnStreamWithGuard(ctx context.Context, resumabl
 							info.Estimate = int64(EstimateTokens(currentTurns, fa.RuntimeConfig.PreserveThinking))
 						}
 						if fa.UsageTracker != nil {
+							fa.UsageTracker.mu.Lock()
 							fa.UsageTracker.Overflow = info
 							fa.UsageTracker.StoppedEarlyForCompaction = true
 							if info.ProviderTokens > 0 {
 								fa.UsageTracker.LastPromptTokens = int32(info.ProviderTokens)
+								fa.UsageTracker.LastTotalTokens = int32(info.ProviderTokens)
 							}
+							fa.UsageTracker.mu.Unlock()
 						}
 						overflow = info
 						break
