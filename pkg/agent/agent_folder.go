@@ -862,13 +862,48 @@ func (fa *FolderAgent) checkPostTurnCompaction(ctx context.Context, wsDir string
 	}
 }
 
+// measuredUsageBeforeTurn returns the freshest provider-reported token count
+// from before this turn: the in-memory tracker (same process) and the
+// persisted last-usage record (previous process). A persisted record marked
+// Compacted predates the last compaction, so it describes a session that no
+// longer exists on disk and is ignored. Total tokens is the quantity the
+// post-turn check uses for the next call; prompt tokens is the fallback when
+// no total was recorded.
+func (fa *FolderAgent) measuredUsageBeforeTurn() int64 {
+	var measured int64
+	if fa.UsageTracker != nil {
+		if fa.UsageTracker.LastTotalTokens > 0 {
+			measured = int64(fa.UsageTracker.LastTotalTokens)
+		} else if fa.UsageTracker.LastPromptTokens > 0 {
+			measured = int64(fa.UsageTracker.LastPromptTokens)
+		}
+	}
+	if rec, err := ReadLastUsage(fa.AgentDir); err == nil && rec != nil && !rec.Compacted {
+		var persisted int64
+		if rec.TotalTokens > 0 {
+			persisted = int64(rec.TotalTokens)
+		} else if rec.PromptTokens > 0 {
+			persisted = int64(rec.PromptTokens)
+		}
+		if persisted > measured {
+			measured = persisted
+		}
+	}
+	return measured
+}
+
 // checkColdStartCompaction performs an emergency cold-start compaction guard before turn 1 for uncompacted sessions.
 func (fa *FolderAgent) checkColdStartCompaction(ctx context.Context, turns []*genai.Content, lastMemory string) ([]*genai.Content, string, error) {
 	if fa.RuntimeConfig == nil || fa.RuntimeConfig.ContextWindow <= 0 {
 		return turns, lastMemory, nil
 	}
 	budget := contextBudget(fa.RuntimeConfig.ContextWindow, fa.RuntimeConfig.MaxOutputReserve, resolveOverheadPct(fa.AgentDir))
-	used, _ := contextUsed(0, turns, fa.RuntimeConfig.PreserveThinking)
+	// A session already measured as full must never start a turn: the raw
+	// estimate under-reads provider-reported usage by up to 65%, so a gate on
+	// the estimate alone lets a full session through to be rejected by the
+	// provider. Prefer the freshest measured reading; fall back to the
+	// calibrated estimate only when nothing was measured.
+	used, _ := contextUsed(fa.measuredUsageBeforeTurn(), turns, fa.RuntimeConfig.PreserveThinking)
 	if exceedsBudget(used, budget) {
 		compacted, err := CheckAndCompactSessionWithFallback(ctx, fa.AgentDir, fa.RuntimeConfig, fa.compactionAgentLoader(filepath.Dir(fa.AgentDir)), true, false, nil)
 		if err != nil {
@@ -1342,8 +1377,9 @@ func (fa *FolderAgent) generateTurnStreamWithGuard(ctx context.Context, resumabl
 
 		// 1. Emergency Cold-Start Pre-Turn Guard: Retain a pre-turn check in GenerateTurnStream
 		// *only* as a defensive valve before call 1 for uncompacted cold-start sessions.
-		// When EstimateTokens(turns) >= threshold, it calls CheckAndCompactSession(..., force: true)
-		// so it forcefully shrinks the oversized session.
+		// When the freshest measured usage (or, failing that, the calibrated estimate)
+		// reaches the budget, it calls CheckAndCompactSession(..., force: true) so it
+		// forcefully shrinks the oversized session before any generation call.
 		turns, lastMemory, err = fa.checkColdStartCompaction(ctx, turns, lastMemory)
 		if err != nil {
 			yield("", err)
