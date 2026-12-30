@@ -27,7 +27,7 @@ RUN git clone --quiet https://github.com/colinrgodsey/wackyacp.git /tmp/wackyacp
     && rm -rf /tmp/wackyacp-src
 
 # Stage 2: Final Runtime Image
-FROM ubuntu:25.10
+FROM ubuntu:26.04
 
 # Install runtime utilities & build tooling
 RUN apt-get update && apt-get install -y \
