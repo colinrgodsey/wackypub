@@ -49,19 +49,21 @@ var compactionRefusalPrefixes = []string{
 }
 
 // budgetStopResponsePattern matches the whole budget-stop synthetic response
-// (see BeforeModelCallbacks) and nothing else: the bracketed message with
-// its optional "Send another message ..." hint suffix. Case-insensitive
-// and dot-all so the hint and the message body may span lines.
-var budgetStopResponsePattern = regexp.MustCompile(`(?is)^\[accumulated tool context reached .* - stopping turn early to allow session compaction\.?(\s*send another message[^\]]*)?\]$`)
+// (see BeforeModelCallbacks) and nothing else: the single-line bracketed
+// message with its optional "Send another message ..." hint suffix. The
+// body may not contain "]" or a line break, so a summary quoting the
+// message at both the start and the end never matches end-to-end.
+var budgetStopResponsePattern = regexp.MustCompile(`(?i)^\[accumulated tool context reached [^\]\r\n]* - stopping turn early to allow session compaction\.?(\s*send another message[^\]\r\n]*)?\]$`)
 
 // rejectedOutputPreview returns the first 200 characters of a rejected
 // compaction output for the degenerate-output warning, so the next case
 // can be seen without rerunning the compaction.
 func rejectedOutputPreview(addendum string) string {
-	if r := []rune(addendum); len(r) > 200 {
+	redacted := redactSecretValues(addendum)
+	if r := []rune(redacted); len(r) > 200 {
 		return string(r[:200])
 	}
-	return addendum
+	return redacted
 }
 
 // validateCompactionOutput reports whether addendum is usable output for this pass, or an

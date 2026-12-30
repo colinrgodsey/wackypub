@@ -2,7 +2,9 @@ package agent
 
 import (
 	"context"
+	"io"
 	"iter"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -209,7 +211,7 @@ func TestCompactionDegenerateOutput_MinorPassAcceptsShortBullet(t *testing.T) {
 // Unit-level coverage for validateCompactionOutput itself, independent of the full
 // compaction plumbing above.
 func TestValidateCompactionOutput(t *testing.T) {
-	budgetStop := "[Accumulated tool context reached ~392725 tokens (measured by provider; exceeding 385952 budget threshold for 400000 contextWindow) - stopping turn early to allow session compaction.]"
+	budgetStop := "[Accumulated tool context reached ~85000 tokens (measured by provider; exceeding 80000 budget threshold for 100000 contextWindow) - stopping turn early to allow session compaction.]"
 	cases := []struct {
 		name    string
 		output  string
@@ -228,6 +230,8 @@ func TestValidateCompactionOutput(t *testing.T) {
 		{"budget-stop quoted at start passes", budgetStop + " - this is the message the agent spent the round on.", false, false},
 		{"budget-stop quoted in middle passes", "Worked on the budget-stop text today: " + budgetStop + " and shipped the fix.", false, false},
 		{"budget-stop quoted at end passes", "Worked on the budget-stop text today and shipped the fix, quoted for context: " + budgetStop, false, false},
+		{"budget-stop quoted at both ends passes", budgetStop + "\n\nSummary of session:\n- Investigated early-stop bug.\n- Verified quoting: " + budgetStop, false, false},
+		{"budget-stop quoted at both ends passes for major", "- Consolidated document.\n" + budgetStop + "\n- Shipped the fix.\n" + budgetStop, true, false},
 		{"budget-stop quoted in major passes", "- Consolidated document.\n- Worked on the budget-stop text: " + budgetStop + "\n- Shipped the fix.", true, false},
 		{"bare budget-stop rejected for major too", budgetStop, true, true},
 	}
@@ -238,5 +242,69 @@ func TestValidateCompactionOutput(t *testing.T) {
 				t.Errorf("validateCompactionOutput(%q, isMajor=%v) error = %v, wantErr %v", tc.output, tc.isMajor, err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestRejectedOutputPreview(t *testing.T) {
+	t.Run("short input returned as-is", func(t *testing.T) {
+		if got := rejectedOutputPreview("too short"); got != "too short" {
+			t.Errorf("got %q", got)
+		}
+	})
+	t.Run("truncates at 200 runes", func(t *testing.T) {
+		if got := rejectedOutputPreview(strings.Repeat("a", 250)); len([]rune(got)) != 200 {
+			t.Errorf("expected 200 runes, got %d", len([]rune(got)))
+		}
+	})
+	t.Run("truncation is UTF-8 safe at the boundary", func(t *testing.T) {
+		in := strings.Repeat("a", 199) + "\u00e9" + strings.Repeat("b", 50)
+		got := rejectedOutputPreview(in)
+		if !strings.Contains(got, "\u00e9") || strings.Contains(got, "b") {
+			t.Errorf("expected preview to end on the multi-byte rune, got %q", got)
+		}
+	})
+	t.Run("redacts secret-shaped values", func(t *testing.T) {
+		got := rejectedOutputPreview(`{"api_key": "sk-live-secret-value", "note": "refusal"}`)
+		if strings.Contains(got, "sk-live-secret-value") {
+			t.Errorf("preview leaked a secret-shaped value: %q", got)
+		}
+		if !strings.Contains(got, "[REDACTED]") {
+			t.Errorf("expected redaction marker, got %q", got)
+		}
+	})
+}
+
+// The degenerate-output warning logs the rejected output's first 200
+// characters (redacted), so the next case can be seen from the log.
+func TestCompactionDegenerateOutput_WarningLogsRejectedPreview(t *testing.T) {
+	tempDir, cfg, compactCfg := majorPassFixture(t)
+	degenerate := `I cannot summarize this conversation. {"api_key": "sk-live-secret-value", "note": "` + strings.Repeat("x", 300) + `"}`
+	validSummary := "# Task Overview\n\nConsolidated after retrying past a degenerate reply."
+	stub := &sequencedStubModel{name: "stub", replies: []string{degenerate, validSummary}}
+	var denials int64
+	a, err := BuildADKAgentWithConfigAndTrackerForCompaction("agent", "system", DefaultMaxToolTurns, cfg, stub, tempDir, nil, &denials)
+	if err != nil {
+		t.Fatalf("build compaction agent: %v", err)
+	}
+
+	oldStderr := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	os.Stderr = w
+	_, compactErr := CheckAndCompactSession(context.Background(), tempDir, cfg, a, true, compactCfg, &denials)
+	w.Close()
+	os.Stderr = oldStderr
+	if compactErr != nil {
+		t.Fatalf("expected compaction to succeed on retry, got: %v", compactErr)
+	}
+	logged, _ := io.ReadAll(r)
+	out := string(logged)
+	if !strings.Contains(out, "rejected output (first 200 chars)") {
+		t.Errorf("expected the warning to log the rejected-output preview, got:\n%s", out)
+	}
+	if strings.Contains(out, "sk-live-secret-value") {
+		t.Error("warning leaked a secret-shaped value from the rejected output")
 	}
 }
