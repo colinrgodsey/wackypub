@@ -160,9 +160,11 @@ var DefaultRuntimeJSON string
 // and handles symlinks transparently using os.ReadFile / filepath.EvalSymlinks.
 // Falls back to DefaultRuntimeJSON (bundled openrouter-auto) when runtime.json is absent (D74).
 func LoadRuntimeConfig(agentDir string) (*RuntimeConfig, error) {
-	// 0. Load root and per-agent .env files into environment
-	// .env files are optional sugar; loading stays best-effort by design.
-	_, _ = LoadAgentDotEnv(agentDir)
+	// 0. Load root and per-agent .env files for this agent's expansion only.
+	dotEnv, err := LoadAgentDotEnv(agentDir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load agent .env: %w", err)
+	}
 
 	runtimePath := filepath.Join(agentDir, "runtime.json")
 
@@ -189,7 +191,7 @@ func LoadRuntimeConfig(agentDir string) (*RuntimeConfig, error) {
 	}
 
 	// Expand environment variables (${VAR} / $VAR) in runtime.json data
-	expandedData := os.ExpandEnv(string(data))
+	expandedData := expandEnvWithOverlays(string(data), dotEnv)
 
 	var cfg RuntimeConfig
 	if err := json.Unmarshal([]byte(expandedData), &cfg); err != nil {
@@ -358,6 +360,10 @@ func isRateLimitError(err error) bool {
 // Resolves symlinks, expands environment variables (${VAR} / $VAR), and sets default provider.
 // Returns an error if the file is absent, unreadable, or invalid JSON (no bundled-default fallback).
 func LoadRuntimeConfigFile(path string) (*RuntimeConfig, error) {
+	return loadRuntimeConfigFileWithOverlays(path)
+}
+
+func loadRuntimeConfigFileWithOverlays(path string, overlays ...map[string]string) (*RuntimeConfig, error) {
 	if path == "" {
 		return nil, fmt.Errorf("failed to read runtime config file: path cannot be empty")
 	}
@@ -372,7 +378,7 @@ func LoadRuntimeConfigFile(path string) (*RuntimeConfig, error) {
 		return nil, fmt.Errorf("failed to read runtime config file: %w", err)
 	}
 
-	expandedData := os.ExpandEnv(string(data))
+	expandedData := expandEnvWithOverlays(string(data), overlays...)
 
 	var cfg RuntimeConfig
 	if err := json.Unmarshal([]byte(expandedData), &cfg); err != nil {

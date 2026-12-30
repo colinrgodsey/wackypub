@@ -1904,10 +1904,12 @@ func (s *AgentSDK) CompactSession(ctx context.Context, req *agentv1.CompactSessi
 			return nil, fmt.Errorf("agent directory %s does not exist", agentDir)
 		}
 
-		// .env files are optional sugar; loading stays best-effort by design.
-		_, _ = LoadAgentDotEnv(agentDir)
+		dotEnv, err := LoadAgentDotEnv(agentDir)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load agent .env: %w", err)
+		}
 
-		overrideRuntimeCfg, err := LoadRuntimeConfigFile(runtimePath)
+		overrideRuntimeCfg, err := loadRuntimeConfigFileWithOverlays(runtimePath, dotEnv)
 		if err != nil {
 			return nil, err
 		}
