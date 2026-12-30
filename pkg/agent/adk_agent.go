@@ -346,16 +346,16 @@ func (t *TurnUsageTracker) BreakerState() (tripped bool, message string, count i
 	return t.FailureBreakerTripped, t.FailureBreakerMessage, t.ConsecutiveFailureCount, t.ConsecutiveFailureSignature
 }
 
-// LastUsage returns a locked snapshot of the last provider-reported prompt
-// and total token counts, for callers that must not read the fields
-// directly while a turn may be running.
-func (t *TurnUsageTracker) LastUsage() (promptTokens, totalTokens int32) {
+// LastUsage returns a locked snapshot of the last provider-reported prompt,
+// candidates and total token counts, for callers that must not read the
+// fields directly while a turn may be running.
+func (t *TurnUsageTracker) LastUsage() (promptTokens, candidatesTokens, totalTokens int32) {
 	if t == nil {
-		return 0, 0
+		return 0, 0, 0
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.LastPromptTokens, t.LastTotalTokens
+	return t.LastPromptTokens, t.LastCandidatesTokens, t.LastTotalTokens
 }
 
 // Reset clears turn usage and call count before starting a new turn or compaction pass.
