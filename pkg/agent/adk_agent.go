@@ -382,14 +382,14 @@ func (t *TurnUsageTracker) Reset() {
 
 // BuildADKAgentWithConfigAndTracker constructs a Google ADK LLMAgent for an agent directory, applying RuntimeConfig settings and tracking turn usage.
 func BuildADKAgentWithConfigAndTracker(agentID string, renderedPrompt string, maxToolTurns int, runtimeCfg *RuntimeConfig, llmModel model.LLM, agentDir string, tracker *TurnUsageTracker, tools ...tool.Tool) (agent.Agent, error) {
-	return buildADKAgentWithConfigAndTracker(agentID, renderedPrompt, maxToolTurns, runtimeCfg, llmModel, agentDir, tracker, nil, nil, nil, tools...)
+	return buildADKAgentWithConfigAndTracker(agentID, renderedPrompt, maxToolTurns, runtimeCfg, llmModel, agentDir, tracker, nil, nil, nil, false, tools...)
 }
 
 // BuildADKAgentWithConfigAndTrackerWithSink is the normal builder with tool-call visibility:
 // BeforeToolCallback announces (tool_call) and AfterToolCallback reports (tool_call_update)
 // for every real tool invocation, writing redacted summaries into the sink.
 func BuildADKAgentWithConfigAndTrackerWithSink(agentID string, renderedPrompt string, maxToolTurns int, runtimeCfg *RuntimeConfig, llmModel model.LLM, agentDir string, tracker *TurnUsageTracker, sink *ToolEventSink, tools ...tool.Tool) (agent.Agent, error) {
-	return buildADKAgentWithConfigAndTracker(agentID, renderedPrompt, maxToolTurns, runtimeCfg, llmModel, agentDir, tracker, sink, nil, nil, tools...)
+	return buildADKAgentWithConfigAndTracker(agentID, renderedPrompt, maxToolTurns, runtimeCfg, llmModel, agentDir, tracker, sink, nil, nil, false, tools...)
 }
 
 func BuildADKAgentWithConfigAndTrackerForCompaction(agentID string, renderedPrompt string, maxToolTurns int, runtimeCfg *RuntimeConfig, llmModel model.LLM, agentDir string, tracker *TurnUsageTracker, deniedCalls *int64, tools ...tool.Tool) (agent.Agent, error) {
@@ -400,7 +400,7 @@ func BuildADKAgentWithConfigAndTrackerForCompaction(agentID string, renderedProm
 			}
 			return map[string]any{"result": "denied: tools are unavailable during compaction"}, nil
 		},
-	}, nil, tools...)
+	}, nil, true, tools...)
 }
 
 // BuildADKAgentWithConfigAndTrackerForCompactionWithSink is the compaction variant with a
@@ -426,7 +426,7 @@ func BuildADKAgentWithConfigAndTrackerForCompactionWithSink(agentID string, rend
 			}
 			return map[string]any{"result": "denied: tools are unavailable during compaction"}, nil
 		},
-	}, nil, tools...)
+	}, nil, true, tools...)
 }
 
 // toolInvocationSig returns a stable signature for a tool invocation so the announce (Before
@@ -446,7 +446,7 @@ func toolInvocationSig(name string, args map[string]any) string {
 	return fmt.Sprintf("%s:%08x", name, h.Sum32())
 }
 
-func buildADKAgentWithConfigAndTracker(agentID string, renderedPrompt string, maxToolTurns int, runtimeCfg *RuntimeConfig, llmModel model.LLM, agentDir string, tracker *TurnUsageTracker, sink *ToolEventSink, beforeToolCallbacks []llmagent.BeforeToolCallback, afterToolCallbacks []llmagent.AfterToolCallback, tools ...tool.Tool) (agent.Agent, error) {
+func buildADKAgentWithConfigAndTracker(agentID string, renderedPrompt string, maxToolTurns int, runtimeCfg *RuntimeConfig, llmModel model.LLM, agentDir string, tracker *TurnUsageTracker, sink *ToolEventSink, beforeToolCallbacks []llmagent.BeforeToolCallback, afterToolCallbacks []llmagent.AfterToolCallback, isCompaction bool, tools ...tool.Tool) (agent.Agent, error) {
 	if maxToolTurns <= 0 {
 		maxToolTurns = DefaultMaxToolTurns
 	}
@@ -610,7 +610,11 @@ func buildADKAgentWithConfigAndTracker(agentID string, renderedPrompt string, ma
 				// Mid-turn context budget check (D63, D68, D88)
 				// If accumulated tool context reaches or exceeds contextWindow threshold on subsequent tool turns (ModelCalls > 1),
 				// short-circuit early with a synthetic response so the next top-level turn gets a chance to trigger compaction.
-				if calls > 1 && runtimeCfg != nil && runtimeCfg.ContextWindow > 0 {
+				// A compaction is never stopped by the ordinary-turn limit it exists
+				// to fix: its seed is large by nature, and answering with the
+				// budget-stop text makes the summary unusable. Its own limits
+				// (tool denials, ADK request cap, seed caps) stay in force.
+				if !isCompaction && calls > 1 && runtimeCfg != nil && runtimeCfg.ContextWindow > 0 {
 					overheadPct := DefaultCompactionOverheadPct
 					if agentDir != "" {
 						if compactCfg, err := LoadCompactConfig(agentDir); err == nil && compactCfg != nil {
