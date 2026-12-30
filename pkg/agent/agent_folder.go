@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -804,6 +805,31 @@ func (fa *FolderAgent) appendDeferredImages(wsDir string, deferredScratchpadIDs 
 	return validCount
 }
 
+// persistLastUsage writes the tracker's last provider-reported usage to
+// .last_usage.json, when there is a reading to write. The turn-start guard
+// reads this record in a fresh process, so every path that can end a turn
+// without reaching checkPostTurnCompaction - cancellation, a provider
+// error, an early stop heading into compaction - must leave its last
+// measurement here first; otherwise the next turn starts on a session
+// whose fullness is only visible in a tracker that has since been reset
+// or lost with the process.
+func (fa *FolderAgent) persistLastUsage() {
+	prompt, candidates, total := fa.UsageTracker.LastUsage()
+	if prompt == 0 && candidates == 0 && total == 0 {
+		return
+	}
+	// D93: a silent failure here makes the next process fall back to
+	// EstimateTokens, which runs 26-39% low.
+	if err := WriteLastUsage(fa.AgentDir, &LastUsageRecord{
+		PromptTokens:     prompt,
+		CandidatesTokens: candidates,
+		TotalTokens:      total,
+		Timestamp:        time.Now(),
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: failed to persist usage record for agent %s (compaction estimate will fall back to token estimation): %v\n", fa.AgentID, err)
+	}
+}
+
 // checkPostTurnCompaction runs post-turn compaction if real token usage or estimated usage exceeds threshold (D68, D88).
 func (fa *FolderAgent) checkPostTurnCompaction(ctx context.Context, wsDir string) {
 	if fa.RuntimeConfig == nil || fa.RuntimeConfig.ContextWindow <= 0 {
@@ -816,25 +842,12 @@ func (fa *FolderAgent) checkPostTurnCompaction(ctx context.Context, wsDir string
 	// tokens, which counts the reply as occupied context and made the stop and the
 	// compaction it triggers disagree about how full the window is.
 	var providerTokens int64
-	if fa.UsageTracker != nil && (fa.UsageTracker.LastTotalTokens > 0 || fa.UsageTracker.LastPromptTokens > 0) {
-		// D93: Persist real turn usage for context inspection and cold-start compaction.
-		// A silent failure here makes the next process fall back to EstimateTokens, which runs
-		// 26-39% low, so the compaction warning fires late with no way to tell it happened.
-		if err := WriteLastUsage(fa.AgentDir, &LastUsageRecord{
-			PromptTokens:     fa.UsageTracker.LastPromptTokens,
-			CandidatesTokens: fa.UsageTracker.LastCandidatesTokens,
-			TotalTokens:      fa.UsageTracker.LastTotalTokens,
-			Timestamp:        time.Now(),
-		}); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to persist usage record for agent %s (compaction estimate will fall back to token estimation): %v\n", fa.AgentID, err)
-		}
-		// Total, not prompt: this decision is about the NEXT call, whose input is
-		// roughly this call's prompt plus its reply. The mid-turn stop asks about the
-		// call in flight and so reads the prompt side. Different questions, one ceiling.
-		if fa.UsageTracker.LastTotalTokens > 0 {
-			providerTokens = int64(fa.UsageTracker.LastTotalTokens)
+	if prompt, _, total := fa.UsageTracker.LastUsage(); total > 0 || prompt > 0 {
+		fa.persistLastUsage()
+		if total > 0 {
+			providerTokens = int64(total)
 		} else {
-			providerTokens = int64(fa.UsageTracker.LastPromptTokens)
+			providerTokens = int64(prompt)
 		}
 	}
 
@@ -853,13 +866,41 @@ func (fa *FolderAgent) checkPostTurnCompaction(ctx context.Context, wsDir string
 	// The cycling guard in memoryExceedsPct bounds this to at most one
 	// major per pass cycle.
 	if exceedsBudget(used, budget) || memoryNeedsMajor(fa.AgentDir, fa.RuntimeConfig) {
-		if fa.UsageTracker != nil {
-			fa.UsageTracker.Reset()
-		}
+		// Reset before and after: the compaction agent shares this tracker,
+		// so a stale ModelCalls or breaker state from the finished turn
+		// would hijack the compaction call itself, and the compaction
+		// call's own usage must not be left behind to look like a fresh
+		// over-budget reading on the next turn.
+		fa.UsageTracker.Reset()
 		if _, err := CheckAndCompactSessionWithFallback(ctx, fa.AgentDir, fa.RuntimeConfig, fa.compactionAgentLoader(wsDir), true, false, nil); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: post-turn session compaction error: %v\n", err)
 		}
+		fa.UsageTracker.Reset()
 	}
+}
+
+// measuredUsageBeforeTurn returns the freshest provider-reported token count
+// from before this turn. The in-memory tracker is same-process and therefore
+// fresher than the persisted record, so it wins whenever it holds a reading;
+// the persisted record is consulted only when the tracker is empty (a fresh
+// process). A persisted record marked Compacted predates the last
+// compaction, so it describes a session that no longer exists on disk and is
+// ignored. Total tokens is the quantity the post-turn check uses for the
+// next call; prompt tokens is the fallback when no total was recorded.
+func (fa *FolderAgent) measuredUsageBeforeTurn() int64 {
+	if prompt, _, total := fa.UsageTracker.LastUsage(); total > 0 || prompt > 0 {
+		if total > 0 {
+			return int64(total)
+		}
+		return int64(prompt)
+	}
+	if rec, err := ReadLastUsage(fa.AgentDir); err == nil && rec != nil && !rec.Compacted {
+		if rec.TotalTokens > 0 {
+			return int64(rec.TotalTokens)
+		}
+		return int64(rec.PromptTokens)
+	}
+	return 0
 }
 
 // checkColdStartCompaction performs an emergency cold-start compaction guard before turn 1 for uncompacted sessions.
@@ -868,9 +909,23 @@ func (fa *FolderAgent) checkColdStartCompaction(ctx context.Context, turns []*ge
 		return turns, lastMemory, nil
 	}
 	budget := contextBudget(fa.RuntimeConfig.ContextWindow, fa.RuntimeConfig.MaxOutputReserve, resolveOverheadPct(fa.AgentDir))
-	used, _ := contextUsed(0, turns, fa.RuntimeConfig.PreserveThinking)
+	// A session already measured as full must never start a turn. The
+	// measured reading predates whatever input was appended since it was
+	// taken, and the raw estimate under-reads provider usage by up to
+	// 65%, so neither alone is safe: take the larger of the freshest
+	// measured reading and the calibrated estimate of the current turns.
+	measured := fa.measuredUsageBeforeTurn()
+	used, _ := contextUsed(measured, turns, fa.RuntimeConfig.PreserveThinking)
+	if calibrated := int64(math.Round(float64(EstimateTokens(turns, fa.RuntimeConfig.PreserveThinking)) * EstimateCalibrationFactor)); calibrated > used {
+		used = calibrated
+	}
 	if exceedsBudget(used, budget) {
+		// Reset before and after, as in checkPostTurnCompaction: the
+		// compaction agent shares fa.UsageTracker, so a previous turn's
+		// call count or breaker state would hijack the compaction call.
+		fa.UsageTracker.Reset()
 		compacted, err := CheckAndCompactSessionWithFallback(ctx, fa.AgentDir, fa.RuntimeConfig, fa.compactionAgentLoader(filepath.Dir(fa.AgentDir)), true, false, nil)
+		fa.UsageTracker.Reset()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: cold-start session compaction error: %v\n", err)
 		} else if compacted {
@@ -902,9 +957,16 @@ func (fa *FolderAgent) compactForContinuation(ctx context.Context, yield func(st
 		overflow = fa.UsageTracker.Overflow
 	}
 	preserveThinking := fa.RuntimeConfig != nil && fa.RuntimeConfig.PreserveThinking
-	if fa.UsageTracker != nil {
-		fa.UsageTracker.Reset()
-	}
+	// Get the measurement on disk before the reset below erases it: if the
+	// caller disconnects while this compaction runs, the next turn must
+	// still see the fullness that caused the early stop.
+	fa.persistLastUsage()
+	fa.UsageTracker.Reset()
+	// The compaction agent shares this tracker, so its own call writes
+	// usage back into it; clear that on the way out, or the turn-exit
+	// persist would record the compaction call's reading (and un-mark a
+	// Compacted record) as if it were generation usage.
+	defer fa.UsageTracker.Reset()
 	if overflow != nil {
 		if overflow.Budget <= 0 {
 			overflow.Budget = overflowSeedBudget(fa.RuntimeConfig, overflow)
@@ -1317,6 +1379,18 @@ func (fa *FolderAgent) GenerateTurnStreamResumable(ctx context.Context) iter.Seq
 // the session-start guard (strict: ends-on-user-turn; resumable: any non-empty session).
 func (fa *FolderAgent) generateTurnStreamWithGuard(ctx context.Context, resumable bool) iter.Seq2[string, error] {
 	return func(yield func(string, error) bool) {
+		// Every exit from this closure - cancellation, provider error, empty
+		// response, a consumer that stopped reading - leaves the last
+		// measurement on disk for the next turn's start guard. The guard is
+		// armed only once the generation loop has reset the tracker, so a
+		// pre-turn exit (cancelled context, guard error) can never overwrite
+		// a record with stale tracker state from a previous turn.
+		loopStarted := false
+		defer func() {
+			if loopStarted {
+				fa.persistLastUsage()
+			}
+		}()
 		if ctx.Err() != nil {
 			yield("", ctx.Err())
 			return
@@ -1342,8 +1416,9 @@ func (fa *FolderAgent) generateTurnStreamWithGuard(ctx context.Context, resumabl
 
 		// 1. Emergency Cold-Start Pre-Turn Guard: Retain a pre-turn check in GenerateTurnStream
 		// *only* as a defensive valve before call 1 for uncompacted cold-start sessions.
-		// When EstimateTokens(turns) >= threshold, it calls CheckAndCompactSession(..., force: true)
-		// so it forcefully shrinks the oversized session.
+		// When the freshest measured usage (or, failing that, the calibrated estimate)
+		// reaches the budget, it calls CheckAndCompactSession(..., force: true) so it
+		// forcefully shrinks the oversized session before any generation call.
 		turns, lastMemory, err = fa.checkColdStartCompaction(ctx, turns, lastMemory)
 		if err != nil {
 			yield("", err)
@@ -1374,6 +1449,7 @@ func (fa *FolderAgent) generateTurnStreamWithGuard(ctx context.Context, resumabl
 			if fa.UsageTracker != nil {
 				fa.UsageTracker.Reset()
 			}
+			loopStarted = true
 
 			// Prompt & Memory Freshness: If post-turn compaction rewrote MEMORY.md,
 			// the continuation turn re-renders the system prompt before building the runner
@@ -1416,11 +1492,14 @@ func (fa *FolderAgent) generateTurnStreamWithGuard(ctx context.Context, resumabl
 							info.Estimate = int64(EstimateTokens(currentTurns, fa.RuntimeConfig.PreserveThinking))
 						}
 						if fa.UsageTracker != nil {
+							fa.UsageTracker.mu.Lock()
 							fa.UsageTracker.Overflow = info
 							fa.UsageTracker.StoppedEarlyForCompaction = true
 							if info.ProviderTokens > 0 {
 								fa.UsageTracker.LastPromptTokens = int32(info.ProviderTokens)
+								fa.UsageTracker.LastTotalTokens = int32(info.ProviderTokens)
 							}
+							fa.UsageTracker.mu.Unlock()
 						}
 						overflow = info
 						break

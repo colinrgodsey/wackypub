@@ -261,6 +261,8 @@ func StripSessionSignatures(agentDir string) (int, error) {
 	if err := WriteSessionTurns(agentDir, stripped); err != nil {
 		return 0, err
 	}
+	// The rewrite changes the session the last usage reading described.
+	_ = InvalidateLastUsage(agentDir)
 	return modified, nil
 }
 
@@ -320,6 +322,7 @@ func StripSessionThinking(agentDir string) (int, string, error) {
 	if err := WriteSessionTurns(agentDir, stripped); err != nil {
 		return 0, "", err
 	}
+	_ = InvalidateLastUsage(agentDir)
 	return modified, backupPath, nil
 }
 

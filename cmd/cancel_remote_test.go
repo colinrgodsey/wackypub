@@ -172,10 +172,15 @@ func TestAgentCancelCmd_BridgedNativeStillLocal(t *testing.T) {
 // blockingModel answers a chat completion only after the request context ends,
 // so a turn against it stays "running" until cancelled - used to hold a real
 // turn open through a tcp-bridge -> tcp-serve path.
-func blockingModel(t *testing.T, done chan struct{}) *httptest.Server {
+func blockingModel(t *testing.T, done chan struct{}) (*httptest.Server, chan struct{}) {
 	t.Helper()
+	hit := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case hit <- struct{}{}:
+		default:
+		}
 		<-r.Context().Done()
 		select {
 		case done <- struct{}{}:
@@ -184,7 +189,7 @@ func blockingModel(t *testing.T, done chan struct{}) *httptest.Server {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintln(w, `{"id":"c","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}`)
 	}))
-	return srv
+	return srv, hit
 }
 
 // TestAgentCancelCmd_ThroughTCPBridge drives the cancel across a tcp-bridge to
@@ -200,7 +205,7 @@ func TestAgentCancelCmd_ThroughTCPBridge(t *testing.T) {
 	mustWrite(t, filepath.Join(agentDir, "AGENTS.md"), []byte("remote"))
 	mustWrite(t, filepath.Join(agentDir, adkAgent.AllowedAgentsFile), []byte("remoteagent\n"))
 	done := make(chan struct{}, 1)
-	model := blockingModel(t, done)
+	model, hit := blockingModel(t, done)
 	defer model.Close()
 	runtimeJSON := fmt.Sprintf(`{"provider":"openai","endpoint":%q,"model":"m","apiKey":"k","contextWindow":100000}`, model.URL)
 	mustWrite(t, filepath.Join(agentDir, "runtime.json"), []byte(runtimeJSON))
@@ -248,6 +253,16 @@ func TestAgentCancelCmd_ThroughTCPBridge(t *testing.T) {
 
 	lockPath := filepath.Join(localWS, "remoteagent", "session.lock")
 	waitForFile(t, lockPath, 10*time.Second)
+
+	// The lock only proves the turn started, not that it reached the model:
+	// cancelling before the request lands would kill the CLI before any
+	// request exists, and the model would never observe a cancellation.
+	// Wait for the model to actually be hit first.
+	select {
+	case <-hit:
+	case <-time.After(30 * time.Second):
+		t.Fatal("remote model never received the turn - cannot exercise cancellation")
+	}
 
 	// Cancel: SIGTERM the dispatching CLI; its ctx ends, the bridge stream
 	// closes, the remote turn's request context ends.
