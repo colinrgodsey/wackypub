@@ -314,7 +314,14 @@ func registerInFlightTurn(agentID string, cancel context.CancelFunc) func() {
 		entries := inFlightTurns[agentID]
 		for i, e := range entries {
 			if e == entry {
+				backing := entries
 				entries = append(entries[:i], entries[i+1:]...)
+				if i < len(backing)-1 {
+					// The shift left a duplicate of the last entry at the
+					// old last slot; clear it so the removed entry is not
+					// retained in the backing array.
+					backing[len(backing)-1] = nil
+				}
 				break
 			}
 		}
@@ -351,15 +358,21 @@ func (s *AgentSDK) CancelTurn(ctx context.Context, req *agentv1.CancelTurnReques
 		return nil, errAgentIDRequired
 	}
 
+	// Capture the head entry while holding the lock: the cleanup path
+	// shrinks the queue in place, so reading entries[0] after unlocking
+	// would race with a head entry exiting while another is queued.
 	inFlightTurnsMu.Lock()
-	entries := inFlightTurns[agentID]
+	var head *inFlightTurnEntry
+	if entries := inFlightTurns[agentID]; len(entries) > 0 {
+		head = entries[0]
+	}
 	inFlightTurnsMu.Unlock()
 
-	if len(entries) == 0 {
+	if head == nil {
 		return nil, fmt.Errorf("no in-flight turn for agent %q", agentID)
 	}
 
-	entries[0].cancel()
+	head.cancel()
 	return &agentv1.CancelTurnResponse{}, nil
 }
 

@@ -683,3 +683,68 @@ func TestSDKAddUserTurn_EchoesAllocatedSeqWithLegacyAndStampedHistory(t *testing
 		t.Errorf("persisted turn 7 seq = %d, want 7", persisted[6].Seq)
 	}
 }
+
+// TestInFlightTurns_FIFOConcurrentCancel pins the FIFO queue contract under
+// concurrency: registration, deregistration and CancelTurn may race (bridged
+// streams register before the session lock is taken), and a cancel must
+// always end the head entry while later entries stay queued in arrival order.
+func TestInFlightTurns_FIFOConcurrentCancel(t *testing.T) {
+	tempDir := t.TempDir()
+	sdk := NewSDK(tempDir)
+	agentID := "fifo_agent"
+
+	var mu sync.Mutex
+	var cancelled []int
+	newEntry := func(id int) func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		var once sync.Once
+		cleanup := registerInFlightTurn(agentID, func() {
+			once.Do(func() {
+				cancel()
+				mu.Lock()
+				cancelled = append(cancelled, id)
+				mu.Unlock()
+			})
+		})
+		return func() { _ = ctx; cleanup() }
+	}
+	cancelTurn := func() {
+		_, _ = sdk.CancelTurn(context.Background(), &agentv1.CancelTurnRequest{AgentId: agentID})
+	}
+
+	// Three entries in arrival order; CancelTurn ends the head only.
+	c1, c2, c3 := newEntry(1), newEntry(2), newEntry(3)
+	cancelTurn()
+	if len(cancelled) != 1 || cancelled[0] != 1 {
+		t.Fatalf("expected head entry 1 cancelled, got %v", cancelled)
+	}
+	c1() // deregisters entry 1 (already cancelled); 2 is now head.
+	cancelTurn()
+	if len(cancelled) != 2 || cancelled[1] != 2 {
+		t.Fatalf("expected entry 2 cancelled after promotion, got %v", cancelled)
+	}
+	c2()
+	c3()
+	if _, err := sdk.CancelTurn(context.Background(), &agentv1.CancelTurnRequest{AgentId: agentID}); err == nil {
+		t.Fatal("expected no-in-flight-turn error after all entries deregistered")
+	}
+
+	// Concurrent churn: register, cancel and deregister from many goroutines.
+	// The race detector watches the queue; the final state must be empty.
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				cleanup := newEntry(i)
+				cancelTurn()
+				cleanup()
+			}
+		}()
+	}
+	wg.Wait()
+	if ok, _ := describeInFlightTurn(agentID); ok {
+		t.Fatal("queue not empty after concurrent churn")
+	}
+}
