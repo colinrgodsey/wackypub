@@ -20,14 +20,18 @@ type UsageMeasurement struct {
 }
 
 type LastUsageRecord struct {
-	PromptTokens     int32             `json:"prompt_tokens"`
-	CandidatesTokens int32             `json:"candidates_tokens"`
-	TotalTokens      int32             `json:"total_tokens"`
-	Timestamp        time.Time         `json:"timestamp"`
-	Compacted        bool              `json:"compacted,omitempty"`
-	Estimated        bool              `json:"estimated,omitempty"`
-	Model            string            `json:"model,omitempty"`
-	BeforeCompaction *UsageMeasurement `json:"before_compaction,omitempty"`
+	PromptTokens        int32             `json:"prompt_tokens"`
+	CandidatesTokens    int32             `json:"candidates_tokens"`
+	TotalTokens         int32             `json:"total_tokens"`
+	Timestamp           time.Time         `json:"timestamp"`
+	Compacted           bool              `json:"compacted,omitempty"`
+	Estimated           bool              `json:"estimated,omitempty"`
+	Model               string            `json:"model,omitempty"`
+	BeforeCompaction    *UsageMeasurement `json:"before_compaction,omitempty"`
+	Ratio               float64           `json:"ratio,omitempty"`
+	RatioModel          string            `json:"ratio_model,omitempty"`
+	RatioEstimateTokens int32             `json:"ratio_estimate_tokens,omitempty"`
+	RatioMeasuredTokens int32             `json:"ratio_measured_tokens,omitempty"`
 }
 
 // WriteLastUsage writes the last turn usage atomically via tempfile + rename.
@@ -147,6 +151,12 @@ func InvalidateLastUsage(agentDir string) error {
 		Estimated:        true,
 		Model:            model,
 		BeforeCompaction: before,
+	}
+	if prevErr == nil && prev != nil && model != "" && prev.RatioModel == model && validMeasuredRatio(prev.Ratio) && (prev.Model == "" || prev.Model == model) {
+		rec.Ratio = prev.Ratio
+		rec.RatioModel = prev.RatioModel
+		rec.RatioEstimateTokens = prev.RatioEstimateTokens
+		rec.RatioMeasuredTokens = prev.RatioMeasuredTokens
 	}
 	return WriteLastUsage(agentDir, rec)
 }

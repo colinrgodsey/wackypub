@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"iter"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -819,17 +818,38 @@ func (fa *FolderAgent) persistLastUsage() {
 		return
 	}
 	model := ""
+	preserveThinking := false
 	if fa.RuntimeConfig != nil {
 		model = fa.RuntimeConfig.Model
+		preserveThinking = fa.RuntimeConfig.PreserveThinking
+	}
+	estimated := 0
+	if turns, err := ReadSessionTurns(fa.AgentDir); err == nil {
+		estimated = EstimateTokens(turns, preserveThinking)
+	}
+	measured := total
+	if measured == 0 {
+		measured = prompt
+	}
+	ratio := 0.0
+	if estimated > 0 && measured > 0 {
+		ratio = float64(measured) / float64(estimated)
+	}
+	if !validMeasuredRatio(ratio) {
+		ratio = 0
 	}
 	// D93: a silent failure here makes the next process fall back to
 	// EstimateTokens, which runs 26-39% low.
 	if err := WriteLastUsage(fa.AgentDir, &LastUsageRecord{
-		PromptTokens:     prompt,
-		CandidatesTokens: candidates,
-		TotalTokens:      total,
-		Timestamp:        time.Now(),
-		Model:            model,
+		PromptTokens:        prompt,
+		CandidatesTokens:    candidates,
+		TotalTokens:         total,
+		Timestamp:           time.Now(),
+		Model:               model,
+		Ratio:               ratio,
+		RatioModel:          model,
+		RatioEstimateTokens: int32(estimated),
+		RatioMeasuredTokens: measured,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: failed to persist usage record for agent %s (compaction estimate will fall back to token estimation): %v\n", fa.AgentID, err)
 	}
@@ -864,7 +884,7 @@ func (fa *FolderAgent) checkPostTurnCompaction(ctx context.Context, wsDir string
 		}
 		measureTurns = curTurns
 	}
-	used, _ := contextUsed(providerTokens, measureTurns, fa.RuntimeConfig.PreserveThinking)
+	used, _ := contextUsedForAgent(providerTokens, measureTurns, fa.RuntimeConfig.PreserveThinking, fa.AgentDir, contextModel(fa.RuntimeConfig))
 
 	// major-compact-memory-pct is an independent trigger: a bloated
 	// MEMORY.md is consolidated even when the session sits under its budget.
@@ -920,9 +940,9 @@ func (fa *FolderAgent) checkColdStartCompaction(ctx context.Context, turns []*ge
 	// 65%, so neither alone is safe: take the larger of the freshest
 	// measured reading and the calibrated estimate of the current turns.
 	measured := fa.measuredUsageBeforeTurn()
-	used, _ := contextUsed(measured, turns, fa.RuntimeConfig.PreserveThinking)
-	if calibrated := int64(math.Round(float64(EstimateTokens(turns, fa.RuntimeConfig.PreserveThinking)) * EstimateCalibrationFactor)); calibrated > used {
-		used = calibrated
+	used, _ := contextUsedForAgent(measured, turns, fa.RuntimeConfig.PreserveThinking, fa.AgentDir, contextModel(fa.RuntimeConfig))
+	if estimated, _ := contextUsedForAgent(0, turns, fa.RuntimeConfig.PreserveThinking, fa.AgentDir, contextModel(fa.RuntimeConfig)); estimated > used {
+		used = estimated
 	}
 	if exceedsBudget(used, budget) {
 		// Reset before and after, as in checkPostTurnCompaction: the
@@ -1003,7 +1023,7 @@ func (fa *FolderAgent) compactForContinuation(ctx context.Context, yield func(st
 			yield(fmt.Sprintf("\n\n[Auto-continuation aborted: failed to read session turns: %v - incomplete status.]", err), nil)
 			return false
 		}
-		usedBefore, sourceBefore := contextUsed(0, beforeTurns, preserveThinking)
+		usedBefore, sourceBefore := contextUsedForAgent(0, beforeTurns, preserveThinking, fa.AgentDir, contextModel(fa.RuntimeConfig))
 
 		var compacted bool
 		maxAttempts := 1
@@ -1047,7 +1067,7 @@ func (fa *FolderAgent) compactForContinuation(ctx context.Context, yield func(st
 			yield(fmt.Sprintf("\n\n[Auto-continuation aborted: failed to read session turns: %v - incomplete status.]", err), nil)
 			return false
 		}
-		usedAfter, _ := contextUsed(0, afterTurns, preserveThinking)
+		usedAfter, _ := contextUsedForAgent(0, afterTurns, preserveThinking, fa.AgentDir, contextModel(fa.RuntimeConfig))
 
 		beforeNotices, beforeNoticeTokens := compactionNoticeAccounting(beforeTurns, preserveThinking)
 		afterNotices, afterNoticeTokens := compactionNoticeAccounting(afterTurns, preserveThinking)

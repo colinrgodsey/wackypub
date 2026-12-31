@@ -648,7 +648,7 @@ func buildADKAgentWithConfigAndTracker(agentID string, renderedPrompt string, ma
 						}
 					}
 					budget := contextBudget(runtimeCfg.ContextWindow, runtimeCfg.MaxOutputReserve, overheadPct)
-					used, usedSource := contextUsed(int64(lastPrompt), req.Contents, runtimeCfg.PreserveThinking)
+					used, usedSource := contextUsedForAgent(int64(lastPrompt), req.Contents, runtimeCfg.PreserveThinking, agentDir, runtimeCfg.Model)
 
 					if exceedsBudget(used, budget) {
 						if tracker != nil {
