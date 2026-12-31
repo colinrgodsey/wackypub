@@ -235,21 +235,38 @@ func resetConsecutiveToolFailure(tracker *TurnUsageTracker) {
 
 // CreateGeminiModel instantiates a native Gemini LLM model using Google ADK model package.
 func CreateGeminiModel(ctx context.Context, modelName string, apiKey string) (model.LLM, error) {
+	return createGeminiModel(ctx, modelName, apiKey, nil)
+}
+
+func createGeminiModel(ctx context.Context, modelName string, apiKey string, dotEnv map[string]string) (model.LLM, error) {
 	if modelName == "" {
 		modelName = "gemini-2.5-flash"
 	}
 
-	clientCfg := &genai.ClientConfig{}
-	if apiKey != "" {
-		clientCfg.APIKey = apiKey
-	}
-
+	clientCfg := geminiClientConfig(apiKey, dotEnv)
 	llmModel, err := gemini.NewModel(ctx, modelName, clientCfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize ADK Gemini model %q: %w", modelName, err)
 	}
 
 	return llmModel, nil
+}
+
+func geminiClientConfig(apiKey string, dotEnv map[string]string) *genai.ClientConfig {
+	if apiKey == "" {
+		googleKey := envValueWithOverlays([]map[string]string{dotEnv}, "GOOGLE_API_KEY")
+		geminiKey := envValueWithOverlays([]map[string]string{dotEnv}, "GEMINI_API_KEY")
+		if googleKey != "" {
+			apiKey = googleKey
+		} else {
+			apiKey = geminiKey
+		}
+	}
+	clientCfg := &genai.ClientConfig{}
+	if apiKey != "" {
+		clientCfg.APIKey = apiKey
+	}
+	return clientCfg
 }
 
 // convertThinkingLevel maps a string effort level ("low", "medium", "high", "minimal") to genai.ThinkingLevel.

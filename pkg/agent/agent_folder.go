@@ -531,7 +531,7 @@ func loadFolderAgentFromRuntime(agentDir, wsDir, agentID string, a2aMeta *A2AMet
 	}
 
 	// 4. Initialize LLM Model adapter
-	llmModel, err := NewModelForRuntime(context.Background(), runtimeCfg, agentID)
+	llmModel, err := newModelForRuntime(context.Background(), runtimeCfg, agentID, dotEnv)
 	if err != nil {
 		return nil, err
 	}
@@ -539,7 +539,7 @@ func loadFolderAgentFromRuntime(agentDir, wsDir, agentID string, a2aMeta *A2AMet
 	resolvedTimeout := DefaultCommandTimeoutSeconds
 	if len(commandTimeoutSeconds) > 0 && commandTimeoutSeconds[0] != 0 {
 		resolvedTimeout = commandTimeoutSeconds[0]
-	} else if envVal := os.Getenv(EnvCommandTimeoutSeconds); envVal != "" {
+	} else if envVal := envValueWithOverlays([]map[string]string{dotEnv}, EnvCommandTimeoutSeconds); envVal != "" {
 		if val, err := strconv.Atoi(envVal); err == nil {
 			resolvedTimeout = val
 		}

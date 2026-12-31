@@ -378,7 +378,10 @@ func validateChildScaffold(wsDir, childID string) []string {
 		problems = append(problems, "AGENTS.md references files that do not exist: "+strings.Join(missing, ", "))
 	}
 
-	if _, err := LoadRuntimeConfigFile(filepath.Join(childDir, "runtime.json")); err != nil {
+	dotEnv, err := LoadAgentDotEnv(childDir)
+	if err != nil {
+		problems = append(problems, fmt.Sprintf("agent .env invalid: %v", err))
+	} else if _, err := loadRuntimeConfigFileWithOverlays(filepath.Join(childDir, "runtime.json"), dotEnv); err != nil {
 		problems = append(problems, fmt.Sprintf("runtime.json invalid: %v", err))
 	}
 

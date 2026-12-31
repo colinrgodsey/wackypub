@@ -3,7 +3,6 @@ package agent
 import (
 	"bufio"
 	"bytes"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -102,41 +101,46 @@ func FindWorkspaceRootDir(startDir string) string {
 	return filepath.Dir(clean)
 }
 
-// LoadAgentDotEnv loads workspace root .env (<ws_dir>/.env) followed by per-agent .env (<agentDir>/.env).
-// Applies loaded key-values into process environment (os.Setenv) and returns the combined map.
+// LoadAgentDotEnv loads workspace root .env (<ws_dir>/.env) followed by per-agent .env
+// (<agentDir>/.env) and returns the combined map without modifying the process environment.
 func LoadAgentDotEnv(agentDir string) (map[string]string, error) {
 	result := make(map[string]string)
+	if agentDir == "" {
+		return result, nil
+	}
 
-	if agentDir != "" {
-		wsDir := FindWorkspaceRootDir(agentDir)
-		if wsDir != "" && wsDir != agentDir {
-			rootEnv, err := ParseDotEnv(filepath.Join(wsDir, ".env"))
-			if err != nil {
-				return nil, err
-			}
-			for k, v := range rootEnv {
-				result[k] = v
-				if err := os.Setenv(k, v); err != nil {
-					// Setenv fails only on an empty or invalid key - a malformed .env line would
-					// otherwise be dropped in silence, making a broken env file mysterious.
-					fmt.Fprintf(os.Stderr, "Warning: failed to set env var %q (key = %q): %v\n", k, v, err)
-				}
-			}
-		}
-
-		agentEnv, err := ParseDotEnv(filepath.Join(agentDir, ".env"))
+	wsDir := FindWorkspaceRootDir(agentDir)
+	if wsDir != "" && wsDir != agentDir {
+		rootEnv, err := ParseDotEnv(filepath.Join(wsDir, ".env"))
 		if err != nil {
 			return nil, err
 		}
-		for k, v := range agentEnv {
+		for k, v := range rootEnv {
 			result[k] = v
-			if err := os.Setenv(k, v); err != nil {
-				// Setenv fails only on an empty or invalid key - a malformed .env line would
-				// otherwise be dropped in silence, making a broken env file mysterious.
-				fmt.Fprintf(os.Stderr, "Warning: failed to set env var %q (key = %q): %v\n", k, v, err)
-			}
 		}
 	}
 
+	agentEnv, err := ParseDotEnv(filepath.Join(agentDir, ".env"))
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range agentEnv {
+		result[k] = v
+	}
 	return result, nil
+}
+
+func envValueWithOverlays(overlays []map[string]string, key string) string {
+	for i := len(overlays) - 1; i >= 0; i-- {
+		if value, ok := overlays[i][key]; ok {
+			return value
+		}
+	}
+	return os.Getenv(key)
+}
+
+func expandEnvWithOverlays(data string, overlays ...map[string]string) string {
+	return os.Expand(data, func(key string) string {
+		return envValueWithOverlays(overlays, key)
+	})
 }
