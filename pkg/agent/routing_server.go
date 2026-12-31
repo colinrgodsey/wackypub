@@ -316,7 +316,7 @@ func (s *RoutingServer) dispatch(ctx context.Context, fullMethod string, stream 
 			// end it, without overwriting a turn already in flight.
 			switch methodName {
 			case "AddAndGenerateTurnStream", "GenerateTurnStream":
-				defer registerInFlightTurnIfAbsent(agentID, fwdCancel)()
+				defer registerInFlightTurn(agentID, fwdCancel)()
 			case "SubscribeSession":
 				defer targetSDK.registerWatchCancel(fwdCancel)()
 			}

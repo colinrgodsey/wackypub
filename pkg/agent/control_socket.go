@@ -33,10 +33,8 @@ func (c *cancelOnlyServer) CancelTurn(ctx context.Context, req *agentv1.CancelTu
 // socket names inside it.
 func controlSocketDir() (string, error) {
 	dir := filepath.Join("/tmp", fmt.Sprintf("wackypub-ctl-%d", os.Getuid()))
-	if _, err := os.Lstat(dir); os.IsNotExist(err) {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return "", fmt.Errorf("creating control socket dir %s: %w", dir, err)
-		}
+	if err := os.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) {
+		return "", fmt.Errorf("creating control socket dir %s: %w", dir, err)
 	}
 	fi, err := os.Lstat(dir)
 	if err != nil {

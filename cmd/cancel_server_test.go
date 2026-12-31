@@ -503,7 +503,7 @@ func TestCancelTurn_BridgedTwoPrompts_CancelsRunningThenWaiting(t *testing.T) {
 	var calls int32
 	hits := make(chan int32, 4)
 	cancelled := make(chan int32, 4)
-	release := make([]chan struct{}, 2)
+	release := make([]chan struct{}, 3)
 	for i := range release {
 		release[i] = make(chan struct{})
 	}
@@ -518,8 +518,8 @@ func TestCancelTurn_BridgedTwoPrompts_CancelsRunningThenWaiting(t *testing.T) {
 		default:
 		}
 		idx := int(c) - 1
-		if idx < 0 || idx > 1 {
-			idx = 1
+		if idx < 0 || idx > 2 {
+			idx = 2
 		}
 		select {
 		case <-release[idx]:
@@ -599,7 +599,13 @@ func TestCancelTurn_BridgedTwoPrompts_CancelsRunningThenWaiting(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("SECOND prompt never reached the model after FIRST was cancelled")
 	}
-	// A second cancel now ends SECOND.
+	// THIRD arrives while SECOND is running; it must queue behind SECOND,
+	// not take over the in-flight registration.
+	thirdStream, thirdCancel := startPrompt("third")
+	defer thirdCancel()
+	time.Sleep(500 * time.Millisecond)
+
+	// A second cancel now ends SECOND (the running turn), not THIRD.
 	cancelOnA()
 	select {
 	case c := <-cancelled:
@@ -609,7 +615,30 @@ func TestCancelTurn_BridgedTwoPrompts_CancelsRunningThenWaiting(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("SECOND turn was not cancelled by the second CancelTurn")
 	}
-	// Both streams end without erroring the clients.
+	// THIRD must reach the model and finish undisturbed.
+	select {
+	case c := <-hits:
+		if c != 3 {
+			t.Fatalf("expected third model call, got %d", c)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("THIRD prompt never reached the model after SECOND was cancelled")
+	}
+	close(release[2])
+	reply := ""
+	for {
+		resp, err := thirdStream.Recv()
+		if err != nil {
+			break
+		}
+		if resp.GetText() != "" {
+			reply = resp.GetText()
+		}
+	}
+	if reply != "reply-3" {
+		t.Fatalf("THIRD reply = %q, want %q", reply, "reply-3")
+	}
+	// The cancelled streams end without erroring the clients.
 	for _, st := range []agentv1.AgentService_AddAndGenerateTurnStreamClient{firstStream, secondStream} {
 		for {
 			if _, err := st.Recv(); err != nil {

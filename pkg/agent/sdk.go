@@ -290,70 +290,55 @@ type inFlightTurnEntry struct {
 
 var (
 	inFlightTurnsMu sync.Mutex
-	inFlightTurns   = make(map[string]*inFlightTurnEntry)
+	// inFlightTurns is a FIFO queue per agent: entries are appended in
+	// arrival order and CancelTurn cancels the head (the turn actually
+	// running). Bridged streams are forwarded before the owning server
+	// takes the session lock, so a waiting prompt can arrive while the
+	// running turn is still in flight; replacing a single entry would
+	// make CancelTurn end the waiting prompt instead.
+	inFlightTurns = make(map[string][]*inFlightTurnEntry)
 )
 
-// registerInFlightTurn registers a cancel function for an agent's active turn.
-// Returns a cleanup function that deregisters the turn and invokes cancel.
+// registerInFlightTurn appends a cancel function for agentID to the FIFO
+// queue. Returns a cleanup function that deregisters this entry (by
+// pointer identity, keeping remaining entries in arrival order) and
+// invokes cancel.
 func registerInFlightTurn(agentID string, cancel context.CancelFunc) func() {
 	entry := &inFlightTurnEntry{cancel: cancel, startedAt: time.Now()}
 	inFlightTurnsMu.Lock()
-	// If a new turn starts for the same agent while one is registered
-	// (shouldn't happen under the session lock, but be safe):
-	// the new registration replaces the old; the old cancel is still
-	// called by its own defer when that stream completes.
-	inFlightTurns[agentID] = entry
+	inFlightTurns[agentID] = append(inFlightTurns[agentID], entry)
 	inFlightTurnsMu.Unlock()
-
 	return func() {
 		cancel()
 		inFlightTurnsMu.Lock()
-		if inFlightTurns[agentID] == entry {
-			delete(inFlightTurns, agentID)
+		entries := inFlightTurns[agentID]
+		for i, e := range entries {
+			if e == entry {
+				entries = append(entries[:i], entries[i+1:]...)
+				break
+			}
 		}
-		inFlightTurnsMu.Unlock()
-	}
-}
-
-// registerInFlightTurnIfAbsent registers cancel for agentID only when no
-// turn is already registered, atomically under the registry lock. Bridged
-// streams are forwarded before the owning server takes the session lock,
-// so a second prompt for the same agent can arrive while the first is
-// still queued or running; registering unconditionally would replace the
-// running turn's entry and make CancelTurn end the waiting prompt instead.
-// When the entry already exists, the returned cleanup is a no-op and the
-// stream's own deferred cancel still ends it when it completes.
-func registerInFlightTurnIfAbsent(agentID string, cancel context.CancelFunc) func() {
-	entry := &inFlightTurnEntry{cancel: cancel, startedAt: time.Now()}
-	inFlightTurnsMu.Lock()
-	if _, exists := inFlightTurns[agentID]; exists {
-		inFlightTurnsMu.Unlock()
-		return func() {}
-	}
-	inFlightTurns[agentID] = entry
-	inFlightTurnsMu.Unlock()
-	return func() {
-		cancel()
-		inFlightTurnsMu.Lock()
-		if inFlightTurns[agentID] == entry {
+		if len(entries) == 0 {
 			delete(inFlightTurns, agentID)
+		} else {
+			inFlightTurns[agentID] = entries
 		}
 		inFlightTurnsMu.Unlock()
 	}
 }
 
 // describeInFlightTurn reports whether agentID has a registered in-flight turn and, when it
-// does, how long it has been registered. The lock-hold alarm uses this to tell "a turn is
-// legitimately holding the lock" (reported with the turn's age) from "the lock is held with
-// no turn at all" (the incident signature, reported as an alarm).
+// does, how long the head (running) turn has been registered. The lock-hold alarm uses this
+// to tell "a turn is legitimately holding the lock" (reported with the turn's age) from
+// "the lock is held with no turn at all" (the incident signature, reported as an alarm).
 func describeInFlightTurn(agentID string) (bool, time.Duration) {
 	inFlightTurnsMu.Lock()
 	defer inFlightTurnsMu.Unlock()
-	entry, ok := inFlightTurns[agentID]
-	if !ok {
+	entries := inFlightTurns[agentID]
+	if len(entries) == 0 {
 		return false, 0
 	}
-	return true, time.Since(entry.startedAt)
+	return true, time.Since(entries[0].startedAt)
 }
 
 // CancelTurn implements the behavior defined in proto/wackypub/v1/agent.proto.
@@ -367,14 +352,14 @@ func (s *AgentSDK) CancelTurn(ctx context.Context, req *agentv1.CancelTurnReques
 	}
 
 	inFlightTurnsMu.Lock()
-	entry, ok := inFlightTurns[agentID]
+	entries := inFlightTurns[agentID]
 	inFlightTurnsMu.Unlock()
 
-	if !ok || entry == nil {
+	if len(entries) == 0 {
 		return nil, fmt.Errorf("no in-flight turn for agent %q", agentID)
 	}
 
-	entry.cancel()
+	entries[0].cancel()
 	return &agentv1.CancelTurnResponse{}, nil
 }
 
