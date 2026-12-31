@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	agentv1 "github.com/colinrgodsey/wackypub/pkg/agent/v1"
 )
@@ -22,6 +23,10 @@ const (
 	// CancelScopeExternalProcess means the turn was running in another process, which
 	// received SIGTERM on the strength of holding the agent's session lock.
 	CancelScopeExternalProcess = "external-process"
+	// CancelScopeRemoteServer means the turn was running inside a tcp-serve (or
+	// stdio-serve) process and was cancelled through its CancelTurn RPC via the
+	// agent's REMOTE_MANIFEST route, so the server itself was not signalled.
+	CancelScopeRemoteServer = "remote-server"
 )
 
 // sessionLockFileName is the lock file AcquireSessionLock creates; it is also where a
@@ -104,6 +109,19 @@ func (s *AgentSDK) CancelAgentTurn(agentID string) (TurnCancellation, error) {
 	if !holder.recognized {
 		return TurnCancellation{AgentID: agentID}, fmt.Errorf("refusing to cancel agent %q: its session lock is held by pid %d (%s), which is not a wackypub process - inspect it with `wackypub workspace locks` before signalling it by hand",
 			agentID, holder.pid, holder.program)
+	}
+	if holder.pid == os.Getpid() {
+		return TurnCancellation{}, fmt.Errorf("refusing to cancel agent %q: its session lock is held by this process, but the in-process turn registry has no turn to cancel", agentID)
+	}
+	// A server process holds the lock for every agent it serves, so SIGTERM
+	// would stop the server, not the turn. Never signal it: cancel through
+	// the agent's REMOTE_MANIFEST route instead, and if there is no route to
+	// reach the turn that way, refuse and do nothing.
+	if processIsServerProcess(holder.pid) {
+		if err := s.cancelViaManifestRoute(agentID); err != nil {
+			return TurnCancellation{}, fmt.Errorf("refusing to signal pid %d (%s) holding agent %q's session lock: it is a server process, and the turn could not be cancelled through its REMOTE_MANIFEST route (%v). Cancel it from the web page or a remote client instead", holder.pid, holder.program, agentID, err)
+		}
+		return TurnCancellation{AgentID: agentID, Scope: CancelScopeRemoteServer, PID: holder.pid, Program: holder.program}, nil
 	}
 	if err := syscall.Kill(holder.pid, syscall.SIGTERM); err != nil {
 		return TurnCancellation{AgentID: agentID}, fmt.Errorf("failed to send SIGTERM to pid %d holding agent %q's session lock: %w", holder.pid, agentID, err)
@@ -237,4 +255,50 @@ func processIsLive(pid int) bool {
 		return true
 	}
 	return errors.Is(err, syscall.EPERM)
+}
+
+// cancelViaManifestRoute cancels agentID's in-flight turn by dialing the
+// server its REMOTE_MANIFEST route points at and calling CancelTurn there.
+// The turn's own context is cancelled in the server process, so exactly one
+// turn ends and the server keeps serving every other agent.
+func (s *AgentSDK) cancelViaManifestRoute(agentID string) error {
+	manifest, err := LoadRemoteManifest(s.WorkspaceDir)
+	if err != nil {
+		return err
+	}
+	route, ok := manifest.Routes[agentID]
+	if !ok {
+		return fmt.Errorf("no REMOTE_MANIFEST route for agent %q", agentID)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	client, cleanup, err := dialBridge(ctx, s.WorkspaceDir, agentID, route)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = cleanup() }()
+	if _, err := client.CancelTurn(ctx, &agentv1.CancelTurnRequest{AgentId: agentID}); err != nil {
+		return fmt.Errorf("CancelTurn via REMOTE_MANIFEST route: %w", err)
+	}
+	return nil
+}
+
+// processIsServerProcess reports whether pid is a wackypub serve process
+// (tcp-serve or stdio-serve), which holds session locks for many agents
+// and must never receive a turn-cancel SIGTERM. Only the argv tokens are
+// inspected, for classification; nothing about the command line is reported.
+func processIsServerProcess(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil {
+		return false
+	}
+	for _, arg := range strings.Split(string(data), "\x00") {
+		if arg == "tcp-serve" || arg == "stdio-serve" {
+			return true
+		}
+	}
+	return false
 }

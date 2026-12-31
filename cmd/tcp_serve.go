@@ -356,6 +356,10 @@ apply to --listen only.`,
 			// not unblock Accept on a single-conn listener), then let in-flight
 			// turns finish or cancel per the existing cancellation semantics.
 			_ = lis.Close()
+			// End watch streams now: they are not turns, and GracefulStop would
+			// otherwise wait for them however long they run. Real turns are
+			// still waited for below.
+			sdk.CancelAllWatchStreams()
 			// Both at once: a client that is slow to finish on one listener must not delay
 			// the goodbye to the clients of the other.
 			var drain sync.WaitGroup

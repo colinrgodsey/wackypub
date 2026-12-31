@@ -420,7 +420,11 @@ func (s *AgentSDK) SubscribeSession(req *agentv1.SubscribeSessionRequest, stream
 	}
 
 	agentDir := filepath.Join(wsDir, agentID)
-	ctx := stream.Context()
+	// Derive the stream context so a server shutdown can end this watch
+	// immediately (CancelAllWatchStreams) without touching real turns.
+	ctx, cancelWatch := context.WithCancel(stream.Context())
+	defer cancelWatch()
+	defer registerWatchCancel(cancelWatch)()
 
 	// Register in-process notification listener before reading initial snapshot
 	wakeCh, cleanup := globalBroker.register(agentDir)

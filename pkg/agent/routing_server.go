@@ -266,6 +266,22 @@ func (s *RoutingServer) dispatch(ctx context.Context, fullMethod string, stream 
 		return stream.SendMsg(resp)
 	}
 
+	// CancelTurn is control-plane, not turn traffic: it cancels a turn in
+	// THIS process's in-flight registry. Re-routing it through the manifest
+	// would send it back through the same bridge that delivered it and loop
+	// until the hop cap, so dispatch it locally like InspectAgentLocks.
+	if methodName == "CancelTurn" {
+		cancelReq, ok := req.(*agentv1.CancelTurnRequest)
+		if !ok {
+			return status.Errorf(codes.InvalidArgument, "expected CancelTurnRequest")
+		}
+		resp, err := targetSDK.CancelTurn(stream.Context(), cancelReq)
+		if err != nil {
+			return err
+		}
+		return stream.SendMsg(resp)
+	}
+
 	// All other methods: check REMOTE_MANIFEST for bridged routing
 	manifest, err := LoadRemoteManifest(targetSDK.WorkspaceDir)
 	if err != nil {

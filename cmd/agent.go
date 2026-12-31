@@ -801,6 +801,10 @@ each session has been quiet.`,
 			fmt.Printf("Cancelled the in-flight turn for agent %q.\n", result.AgentID)
 			return nil
 		}
+		if result.Scope == adkAgent.CancelScopeRemoteServer {
+			fmt.Printf("Cancelled the in-flight turn for agent %q on the server (pid %d); the server keeps running.\n", result.AgentID, result.PID)
+			return nil
+		}
 		fmt.Printf("Sent SIGTERM to pid %d (%s), which holds agent %q's session lock; its turn stops at the next cancellation checkpoint.\n",
 			result.PID, result.Program, result.AgentID)
 		return nil
