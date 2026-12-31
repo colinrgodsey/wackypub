@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -112,10 +113,10 @@ func lastUsageMeasurement(rec *LastUsageRecord) *UsageMeasurement {
 	return rec.BeforeCompaction
 }
 
-func currentSessionUsageEstimate(agentDir string) (int32, string, error) {
+func currentSessionUsageEstimate(agentDir string) (int32, int32, string, error) {
 	turns, err := ReadSessionTurns(agentDir)
 	if err != nil {
-		return 0, "", err
+		return 0, 0, "", err
 	}
 	preserveThinking := false
 	model := ""
@@ -123,7 +124,9 @@ func currentSessionUsageEstimate(agentDir string) (int32, string, error) {
 		preserveThinking = cfg.PreserveThinking
 		model = cfg.Model
 	}
-	return int32(EstimateTokens(turns, preserveThinking)), model, nil
+	sessionEstimate := EstimateTokens(turns, preserveThinking)
+	fullEstimate := sessionEstimate + fixedPromptTokensForAgent(agentDir)
+	return int32(sessionEstimate), int32(fullEstimate), model, nil
 }
 
 // InvalidateLastUsage replaces the main numbers with an estimate of the session
@@ -140,9 +143,17 @@ func InvalidateLastUsage(agentDir string) error {
 		}
 	}
 
-	total, model, err := currentSessionUsageEstimate(agentDir)
+	sessionTotal, fullTotal, model, err := currentSessionUsageEstimate(agentDir)
 	if err != nil {
 		return fmt.Errorf("failed to estimate session after compaction: %w", err)
+	}
+	ratio := 0.0
+	if prevErr == nil && prev != nil {
+		ratio = measuredRatioForModel(prev, model)
+	}
+	total := sessionTotal
+	if validMeasuredRatio(ratio) {
+		total = int32(math.Round(float64(fullTotal) * ratio))
 	}
 	rec := &LastUsageRecord{
 		TotalTokens:      total,
@@ -152,8 +163,8 @@ func InvalidateLastUsage(agentDir string) error {
 		Model:            model,
 		BeforeCompaction: before,
 	}
-	if prevErr == nil && prev != nil && model != "" && prev.RatioModel == model && validMeasuredRatio(prev.Ratio) && (prev.Model == "" || prev.Model == model) {
-		rec.Ratio = prev.Ratio
+	if validMeasuredRatio(ratio) {
+		rec.Ratio = ratio
 		rec.RatioModel = prev.RatioModel
 		rec.RatioEstimateTokens = prev.RatioEstimateTokens
 		rec.RatioMeasuredTokens = prev.RatioMeasuredTokens

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"iter"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -2464,7 +2465,14 @@ func (s *AgentSDK) InspectSessionContext(ctx context.Context, req *agentv1.Inspe
 
 	estimatedTotal := sessionTokens + promptTokens
 	lastUsage, _ := ReadLastUsage(agentDir)
-	if lastUsage != nil && lastUsage.Estimated && len(turns) == 0 && lastUsage.TotalTokens > 0 {
+	ratio := 0.0
+	if lastUsage != nil {
+		ratio = measuredRatioForModel(lastUsage, runtimeCfg.Model)
+	}
+	if validMeasuredRatio(ratio) {
+		fullEstimate := sessionTokens + fixedPromptTokensForAgent(agentDir)
+		estimatedTotal = int(math.Round(float64(fullEstimate) * ratio))
+	} else if lastUsage != nil && lastUsage.Estimated && len(turns) == 0 && lastUsage.TotalTokens > 0 {
 		estimatedTotal = int(lastUsage.TotalTokens) + promptTokens
 	}
 
