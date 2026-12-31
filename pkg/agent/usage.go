@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -10,12 +11,28 @@ import (
 
 const LastUsageFileName = ".last_usage.json"
 
-type LastUsageRecord struct {
+// UsageMeasurement is the provider-reported reading retained when a session is compacted.
+type UsageMeasurement struct {
 	PromptTokens     int32     `json:"prompt_tokens"`
 	CandidatesTokens int32     `json:"candidates_tokens"`
 	TotalTokens      int32     `json:"total_tokens"`
 	Timestamp        time.Time `json:"timestamp"`
-	Compacted        bool      `json:"compacted,omitempty"`
+	Model            string    `json:"model,omitempty"`
+}
+
+type LastUsageRecord struct {
+	PromptTokens        int32             `json:"prompt_tokens"`
+	CandidatesTokens    int32             `json:"candidates_tokens"`
+	TotalTokens         int32             `json:"total_tokens"`
+	Timestamp           time.Time         `json:"timestamp"`
+	Compacted           bool              `json:"compacted,omitempty"`
+	Estimated           bool              `json:"estimated,omitempty"`
+	Model               string            `json:"model,omitempty"`
+	BeforeCompaction    *UsageMeasurement `json:"before_compaction,omitempty"`
+	Ratio               float64           `json:"ratio,omitempty"`
+	RatioModel          string            `json:"ratio_model,omitempty"`
+	RatioEstimateTokens int32             `json:"ratio_estimate_tokens,omitempty"`
+	RatioMeasuredTokens int32             `json:"ratio_measured_tokens,omitempty"`
 }
 
 // WriteLastUsage writes the last turn usage atomically via tempfile + rename.
@@ -47,7 +64,8 @@ func WriteLastUsage(agentDir string, usage *LastUsageRecord) error {
 }
 
 // ReadLastUsage reads the last usage record from <agentDir>/.last_usage.json.
-// Returns nil, nil if the file does not exist.
+// Returns nil, nil if the file does not exist. Old records without the estimate
+// fields retain their original provider-measurement meaning.
 func ReadLastUsage(agentDir string) (*LastUsageRecord, error) {
 	if agentDir == "" {
 		return nil, nil
@@ -67,24 +85,89 @@ func ReadLastUsage(agentDir string) (*LastUsageRecord, error) {
 	return &rec, nil
 }
 
-// InvalidateLastUsage marks .last_usage.json as compacted so cold-start emergency
-// valves do not read stale tokens.
-//
-// The numbers are preserved rather than zeroed. Compacted is the staleness marker;
-// zeroing the counters alongside it destroyed the only record of what the provider
-// had actually reported, which is why a compaction warning could not be traced to
-// the reading that caused it.
+func hasProviderUsage(rec *LastUsageRecord) bool {
+	return rec != nil && (rec.TotalTokens > 0 || rec.PromptTokens > 0 || rec.CandidatesTokens > 0)
+}
+
+func measurementFromLastUsage(rec *LastUsageRecord) *UsageMeasurement {
+	if !hasProviderUsage(rec) || rec.Estimated {
+		return nil
+	}
+	return &UsageMeasurement{
+		PromptTokens:     rec.PromptTokens,
+		CandidatesTokens: rec.CandidatesTokens,
+		TotalTokens:      rec.TotalTokens,
+		Timestamp:        rec.Timestamp,
+		Model:            rec.Model,
+	}
+}
+
+// lastUsageMeasurement returns the real reading to display, never the current estimate.
+func lastUsageMeasurement(rec *LastUsageRecord) *UsageMeasurement {
+	if rec == nil {
+		return nil
+	}
+	if measurement := measurementFromLastUsage(rec); measurement != nil {
+		return measurement
+	}
+	return rec.BeforeCompaction
+}
+
+func currentSessionUsageEstimate(agentDir string) (int32, int32, string, error) {
+	turns, err := ReadSessionTurns(agentDir)
+	if err != nil {
+		return 0, 0, "", err
+	}
+	preserveThinking := false
+	model := ""
+	if cfg, cfgErr := LoadRuntimeConfig(agentDir); cfgErr == nil && cfg != nil {
+		preserveThinking = cfg.PreserveThinking
+		model = cfg.Model
+	}
+	sessionEstimate := EstimateTokens(turns, preserveThinking)
+	fullEstimate := sessionEstimate + fixedPromptTokensForAgent(agentDir)
+	return int32(sessionEstimate), int32(fullEstimate), model, nil
+}
+
+// InvalidateLastUsage replaces the main numbers with an estimate of the session
+// that exists now. The last real provider reading remains available as
+// before_compaction, and estimates are never provider measurements.
 func InvalidateLastUsage(agentDir string) error {
+	prev, prevErr := ReadLastUsage(agentDir)
+	var before *UsageMeasurement
+	if prevErr == nil && prev != nil {
+		if measurement := measurementFromLastUsage(prev); measurement != nil {
+			before = measurement
+		} else {
+			before = prev.BeforeCompaction
+		}
+	}
+
+	sessionTotal, fullTotal, model, err := currentSessionUsageEstimate(agentDir)
+	if err != nil {
+		return fmt.Errorf("failed to estimate session after compaction: %w", err)
+	}
+	ratio := 0.0
+	if prevErr == nil && prev != nil {
+		ratio = measuredRatioForModel(prev, model)
+	}
+	total := sessionTotal
+	if validMeasuredRatio(ratio) {
+		total = int32(math.Round(float64(fullTotal) * ratio))
+	}
 	rec := &LastUsageRecord{
-		Timestamp: time.Now(),
-		Compacted: true,
+		TotalTokens:      total,
+		Timestamp:        time.Now(),
+		Compacted:        true,
+		Estimated:        true,
+		Model:            model,
+		BeforeCompaction: before,
 	}
-	if prev, err := ReadLastUsage(agentDir); err == nil && prev != nil {
-		rec.PromptTokens = prev.PromptTokens
-		rec.CandidatesTokens = prev.CandidatesTokens
-		rec.TotalTokens = prev.TotalTokens
+	if validMeasuredRatio(ratio) {
+		rec.Ratio = ratio
+		rec.RatioModel = prev.RatioModel
+		rec.RatioEstimateTokens = prev.RatioEstimateTokens
+		rec.RatioMeasuredTokens = prev.RatioMeasuredTokens
 	}
-	// A missing or unreadable prior record has nothing to preserve; the invalidation
-	// still has to land, so that error is deliberately not propagated.
 	return WriteLastUsage(agentDir, rec)
 }

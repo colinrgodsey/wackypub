@@ -48,11 +48,46 @@ const (
 	// scale, so the factor carries the band instead.
 	EstimateCalibrationFactor = MeasuredEstimatorDriftHigh
 
+	// MaxMeasuredEstimatorRatio rejects calibration readings that are too large to be useful.
+	MaxMeasuredEstimatorRatio = 10.0
+
 	// UsageSourceProvider marks a count reported by the model provider.
 	UsageSourceProvider = "provider"
 	// UsageSourceEstimate marks a count derived from EstimateTokens and calibrated.
 	UsageSourceEstimate = "estimate"
 )
+
+func validMeasuredRatio(ratio float64) bool {
+	return ratio >= 1 && ratio <= MaxMeasuredEstimatorRatio && !math.IsNaN(ratio) && !math.IsInf(ratio, 0)
+}
+
+func measuredRatioForModel(rec *LastUsageRecord, model string) float64 {
+	if rec == nil || model == "" || rec.RatioModel != model || !validMeasuredRatio(rec.Ratio) {
+		return 0
+	}
+	if rec.Model != "" && rec.Model != model {
+		return 0
+	}
+	return rec.Ratio
+}
+
+func contextUsedWithEstimates(providerTokens int64, sessionEstimate, fullEstimate int, ratio float64) (int64, string) {
+	if providerTokens > 0 {
+		return providerTokens, UsageSourceProvider
+	}
+	estimate := sessionEstimate
+	factor := EstimateCalibrationFactor
+	if validMeasuredRatio(ratio) {
+		estimate = fullEstimate
+		factor = ratio
+	}
+	return int64(math.Round(float64(estimate) * factor)), UsageSourceEstimate
+}
+
+func contextUsedWithRatio(providerTokens int64, turns []*genai.Content, preserveThinking bool, ratio float64) (int64, string) {
+	estimated := EstimateTokens(turns, preserveThinking)
+	return contextUsedWithEstimates(providerTokens, estimated, estimated, ratio)
+}
 
 // contextUsed returns the tokens occupying the model context plus the source of
 // that number, so callers and user-visible messages can tell a real reading from
@@ -60,11 +95,24 @@ const (
 // zero when nothing fresh exists: a cold process, or a usage record invalidated by
 // compaction. turns is the body to estimate from in that case.
 func contextUsed(providerTokens int64, turns []*genai.Content, preserveThinking bool) (int64, string) {
-	if providerTokens > 0 {
-		return providerTokens, UsageSourceProvider
+	return contextUsedWithRatio(providerTokens, turns, preserveThinking, 0)
+}
+
+func contextUsedForAgent(providerTokens int64, turns []*genai.Content, preserveThinking bool, agentDir, model string) (int64, string) {
+	ratio := 0.0
+	if rec, err := ReadLastUsage(agentDir); err == nil && rec != nil {
+		ratio = measuredRatioForModel(rec, model)
 	}
-	estimated := EstimateTokens(turns, preserveThinking)
-	return int64(math.Round(float64(estimated) * EstimateCalibrationFactor)), UsageSourceEstimate
+	sessionEstimate := EstimateTokens(turns, preserveThinking)
+	fullEstimate := sessionEstimate + fixedPromptTokensForAgent(agentDir)
+	return contextUsedWithEstimates(providerTokens, sessionEstimate, fullEstimate, ratio)
+}
+
+func contextModel(cfg *RuntimeConfig) string {
+	if cfg == nil {
+		return ""
+	}
+	return cfg.Model
 }
 
 // contextBudget is the token ceiling a turn may occupy before it must stop and let

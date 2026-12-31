@@ -112,11 +112,11 @@ func TestInvalidateLastUsage_PreservesTheDecidingNumbers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadLastUsage: %v", err)
 	}
-	if !rec.Compacted {
-		t.Fatal("record should be marked compacted")
+	if !rec.Compacted || !rec.Estimated {
+		t.Fatal("record should be marked compacted and estimated")
 	}
-	if rec.PromptTokens != 431000 || rec.CandidatesTokens != 2200 || rec.TotalTokens != 433200 {
-		t.Fatalf("deciding numbers lost: %+v", rec)
+	if rec.BeforeCompaction == nil || rec.BeforeCompaction.PromptTokens != 431000 || rec.BeforeCompaction.CandidatesTokens != 2200 || rec.BeforeCompaction.TotalTokens != 433200 {
+		t.Fatal("deciding numbers were not retained before compaction")
 	}
 }
 
@@ -191,5 +191,55 @@ func TestEstimateCalibrationKeepsRealUsageInsideTheWindow(t *testing.T) {
 	if midReal := float64(midQuiet) * MeasuredEstimatorDriftHigh; midReal < float64(window) {
 		t.Fatalf("expected the %v midpoint to overshoot a %d window at drift %v, but it computed %.0f",
 			midpoint, window, MeasuredEstimatorDriftHigh, midReal)
+	}
+}
+
+func TestInvalidateLastUsageWritesCurrentEstimateAndOldMeasurement(t *testing.T) {
+	dir := t.TempDir()
+	turns := []*genai.Content{genai.NewContentFromText("short current session", "user")}
+	if err := WriteSessionTurns(dir, turns); err != nil {
+		t.Fatalf("WriteSessionTurns: %v", err)
+	}
+	seed := &LastUsageRecord{PromptTokens: 90, CandidatesTokens: 10, TotalTokens: 100, Timestamp: time.Now(), Model: "model-a"}
+	if err := WriteLastUsage(dir, seed); err != nil {
+		t.Fatalf("WriteLastUsage: %v", err)
+	}
+	if err := InvalidateLastUsage(dir); err != nil {
+		t.Fatalf("InvalidateLastUsage: %v", err)
+	}
+	rec, err := ReadLastUsage(dir)
+	if err != nil {
+		t.Fatalf("ReadLastUsage: %v", err)
+	}
+	wantEstimate := int32(EstimateTokens(turns, false))
+	if !rec.Estimated || !rec.Compacted || rec.TotalTokens != wantEstimate {
+		t.Fatal("main usage is not the current session estimate")
+	}
+	if rec.BeforeCompaction == nil || rec.BeforeCompaction.TotalTokens != 100 || rec.BeforeCompaction.Model != "model-a" {
+		t.Fatal("old provider measurement was not retained")
+	}
+	if rec.PromptTokens != 0 || rec.CandidatesTokens != 0 {
+		t.Fatal("estimate was presented as provider prompt or candidate usage")
+	}
+}
+
+func TestInvalidateLastUsageKeepsOlderRealMeasurementAcrossEstimates(t *testing.T) {
+	dir := t.TempDir()
+	seed := &LastUsageRecord{TotalTokens: 100, Timestamp: time.Now(), Model: "model-a"}
+	if err := WriteLastUsage(dir, seed); err != nil {
+		t.Fatalf("WriteLastUsage: %v", err)
+	}
+	if err := InvalidateLastUsage(dir); err != nil {
+		t.Fatalf("first InvalidateLastUsage: %v", err)
+	}
+	if err := InvalidateLastUsage(dir); err != nil {
+		t.Fatalf("second InvalidateLastUsage: %v", err)
+	}
+	rec, err := ReadLastUsage(dir)
+	if err != nil {
+		t.Fatalf("ReadLastUsage: %v", err)
+	}
+	if rec.BeforeCompaction == nil || rec.BeforeCompaction.TotalTokens != 100 {
+		t.Fatal("second compaction lost the last real measurement")
 	}
 }

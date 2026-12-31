@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"iter"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -2463,6 +2464,17 @@ func (s *AgentSDK) InspectSessionContext(ctx context.Context, req *agentv1.Inspe
 	}
 
 	estimatedTotal := sessionTokens + promptTokens
+	lastUsage, _ := ReadLastUsage(agentDir)
+	ratio := 0.0
+	if lastUsage != nil {
+		ratio = measuredRatioForModel(lastUsage, runtimeCfg.Model)
+	}
+	if validMeasuredRatio(ratio) {
+		fullEstimate := sessionTokens + fixedPromptTokensForAgent(agentDir)
+		estimatedTotal = int(math.Round(float64(fullEstimate) * ratio))
+	} else if lastUsage != nil && lastUsage.Estimated && len(turns) == 0 && lastUsage.TotalTokens > 0 {
+		estimatedTotal = int(lastUsage.TotalTokens) + promptTokens
+	}
 
 	resp := &agentv1.InspectSessionContextResponse{
 		AgentId:               agentID,
@@ -2484,13 +2496,13 @@ func (s *AgentSDK) InspectSessionContext(ctx context.Context, req *agentv1.Inspe
 		resp.PercentToWindow = (float64(estimatedTotal) / float64(contextWindow)) * 100.0
 	}
 
-	if lastUsage, err := ReadLastUsage(agentDir); err == nil && lastUsage != nil {
-		// Compacted marks these as predating the last compaction. They stay visible so a
-		// test or an operator can see the reading a decision was actually made on.
+	if lastUsage != nil {
 		resp.Compacted = lastUsage.Compacted
-		resp.LastPromptTokens = lastUsage.PromptTokens
-		resp.LastCandidatesTokens = lastUsage.CandidatesTokens
-		resp.LastTotalTokens = lastUsage.TotalTokens
+		if measurement := lastUsageMeasurement(lastUsage); measurement != nil {
+			resp.LastPromptTokens = measurement.PromptTokens
+			resp.LastCandidatesTokens = measurement.CandidatesTokens
+			resp.LastTotalTokens = measurement.TotalTokens
+		}
 	}
 
 	return resp, nil
