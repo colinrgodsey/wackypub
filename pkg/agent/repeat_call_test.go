@@ -269,14 +269,19 @@ func TestRepeatCall_FailingCallKeepsErrorAndStops(t *testing.T) {
 	if callCount.Load() != 3 {
 		t.Fatalf("expected 3 model calls, got %d", callCount.Load())
 	}
-	// The second request must carry the tool error, not a note replacing it.
+	// bodies[2] (the third request) carries both call_1's and call_2's tool
+	// results; call_2 is the note threshold (limit 3), so this is where a
+	// note would replace the error. Both must still carry "disk full".
 	bodiesMu.Lock()
 	defer bodiesMu.Unlock()
-	if len(bodies) < 2 || !strings.Contains(bodies[1], "disk full") {
-		t.Fatalf("second request should carry the tool error; bodies=%v", bodies)
+	if len(bodies) != 3 {
+		t.Fatalf("expected exactly 3 captured requests, got %d", len(bodies))
 	}
-	if strings.Contains(bodies[1], "times in a row") {
-		t.Fatalf("second request should not carry a repeat note over the error")
+	if strings.Contains(bodies[2], "times in a row") {
+		t.Fatal("third request carries a repeat note over a tool error")
+	}
+	if n := strings.Count(bodies[2], "disk full"); n < 2 {
+		t.Fatalf("third request should carry \"disk full\" for both call_1 and call_2, found %d", n)
 	}
 }
 
@@ -317,12 +322,14 @@ func TestRepeatCall_SinkSeesEveryCallFinish(t *testing.T) {
 	if err := WriteSessionTurns(agentDir, []*genai.Content{genai.NewContentFromText("go", "user")}); err != nil {
 		t.Fatal(err)
 	}
-	srv, _ := repeatStubModel(t, func(call int) string {
+	var sinkBodiesMu sync.Mutex
+	var sinkBodies []string
+	srv, _ := repeatStubModelCapture(t, func(call int) string {
 		if call > 5 {
 			return textResponse("finished normally")
 		}
 		return toolCallResponse(fmt.Sprintf("call_%d", call), "run_command", `{"command":"test_tool.sh","args":[]}`)
-	})
+	}, &sinkBodiesMu, &sinkBodies)
 	cfg := &RuntimeConfig{Provider: "openai", Model: "test-model", Endpoint: srv.URL, ContextWindow: 100000, RepeatCallLimit: intPtr(10)}
 	runtimeData, _ := json.Marshal(cfg)
 	if err := os.WriteFile(filepath.Join(agentDir, "runtime.json"), runtimeData, 0644); err != nil {
@@ -349,5 +356,15 @@ func TestRepeatCall_SinkSeesEveryCallFinish(t *testing.T) {
 	}
 	if completed != 5 {
 		t.Fatalf("expected 5 completed tool events (noted call included), got %d", completed)
+		// Wire-level: the 6th request (after the noted 5th call, limit 10 so the
+		// threshold is 5) carries the in-place note through to the model.
+		sinkBodiesMu.Lock()
+		defer sinkBodiesMu.Unlock()
+		if len(sinkBodies) != 6 {
+			t.Fatalf("expected 6 captured requests, got %d", len(sinkBodies))
+		}
+		if !strings.Contains(sinkBodies[5], "this call gave the same result 5 times in a row") {
+			t.Fatal("6th request should carry the in-place repeat note")
+		}
 	}
 }

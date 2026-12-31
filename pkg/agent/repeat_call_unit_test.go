@@ -32,11 +32,14 @@ func TestNoteRepeatCall_ExactRepeatTripsAtLimit(t *testing.T) {
 
 func TestNoteRepeatCall_NoteAtThreshold(t *testing.T) {
 	tracker := &TurnUsageTracker{}
-	res := map[string]any{"result": "done"}
+	// Fresh map per call, as production always gets: a reused map would
+	// carry the note into the next signature and reset the streak.
+	fresh := func() map[string]any { return map[string]any{"result": "done"} }
 	// Limit 4: note threshold is 2.
-	if noteRepeatCall(tracker, "t", nil, res, nil, 4) {
+	if noteRepeatCall(tracker, "t", nil, fresh(), nil, 4) {
 		t.Fatal("first call: unexpected annotation")
 	}
+	res := fresh()
 	if !noteRepeatCall(tracker, "t", nil, res, nil, 4) {
 		t.Fatal("second call: expected the neutral note")
 	}
@@ -46,9 +49,13 @@ func TestNoteRepeatCall_NoteAtThreshold(t *testing.T) {
 	if res["result"] != "done" {
 		t.Fatalf("annotation dropped the original result: %v", res)
 	}
-	// No second note at 3.
-	if noteRepeatCall(tracker, "t", nil, res, nil, 4) {
+	// No second note at 3, and the streak must still be 3 (not reset by
+	// the note added to the previous call's map).
+	if noteRepeatCall(tracker, "t", nil, fresh(), nil, 4) {
 		t.Fatal("third call: unexpected second note")
+	}
+	if tracker.RepeatCount != 3 {
+		t.Fatalf("RepeatCount = %d, want 3 (streak must survive the note)", tracker.RepeatCount)
 	}
 }
 
