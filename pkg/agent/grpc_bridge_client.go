@@ -9,6 +9,8 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -98,13 +100,31 @@ const MaxBridgeHops = 8
 
 // bridgeEnv returns the child environment with exactly one hop count: any existing
 // WACKYPUB_BRIDGE_HOPS is dropped first, because os.Getenv reads the first match.
-func bridgeEnv(hops int) []string {
+func bridgeEnv(hops int, overlays ...map[string]string) []string {
 	out := make([]string, 0, len(os.Environ())+1)
 	for _, e := range os.Environ() {
-		if strings.HasPrefix(e, "WACKYPUB_BRIDGE_HOPS=") {
+		if envEntryName(e) == "WACKYPUB_BRIDGE_HOPS" {
 			continue
 		}
 		out = append(out, e)
+	}
+	for _, overlay := range overlays {
+		names := make([]string, 0, len(overlay))
+		for name := range overlay {
+			if name == "WACKYPUB_BRIDGE_HOPS" || isDotEnvLockedName(name) {
+				continue
+			}
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			value := overlay[name]
+			if value == dotEnvUnsetValue {
+				out = removeEnvEntries(out, name)
+				continue
+			}
+			out = append(out, fmt.Sprintf("%s=%s", name, value))
+		}
 	}
 	return append(out, fmt.Sprintf("WACKYPUB_BRIDGE_HOPS=%d", hops))
 }
@@ -112,6 +132,9 @@ func bridgeEnv(hops int) []string {
 // dialBridgeConn spawns the bridge process configured for route, establishes a gRPC client
 // connection over stdio pipes, and returns the *grpc.ClientConn and a cleanup function (D116 §4).
 func dialBridgeConn(ctx context.Context, wsDir, agentID string, route RemoteRoute) (*grpc.ClientConn, func() error, error) {
+	if err := checkAgentID(agentID); err != nil {
+		return nil, nil, err
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -137,8 +160,15 @@ func dialBridgeConn(ctx context.Context, wsDir, agentID string, route RemoteRout
 	if hops >= MaxBridgeHops {
 		return nil, nil, status.Errorf(codes.FailedPrecondition, "bridge hop limit %d reached for %q: the manifest routes this agent back to its own server", MaxBridgeHops, agentID)
 	}
+	var dotEnv map[string]string
+	if wsDir != "" && agentID != "" {
+		dotEnv, err = LoadAgentDotEnv(filepath.Join(wsDir, agentID))
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to load agent .env for %q: %w", agentID, err)
+		}
+	}
 	cmd := exec.CommandContext(ctx, binPath, route.Args...)
-	cmd.Env = bridgeEnv(hops + 1)
+	cmd.Env = bridgeEnv(hops+1, dotEnv)
 	cmd.Dir = wsDir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // Process group isolation (D116 §6)
 

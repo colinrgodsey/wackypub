@@ -785,20 +785,21 @@ each session has been quiet.`,
 			return fmt.Errorf("agent_id is required. Usage: wackypub agent <agent_id> cancel")
 		}
 
-		// Native and bridged agents cancel through the same path: a bridged turn
-		// holds this agent's session lock (see the turn stream helpers), so the
-		// lock records the PID of the process running the turn and the SIGTERM
-		// branch below reaches exactly that process. Its signal context cancels,
-		// the D112 stream context ends, and the bridge observes the cancellation
-		// and stops the harness turn. The route itself is never dialed for the
-		// cancel: a manifest route starts a fresh bridge process per dispatch,
-		// which has no turn of its own to cancel.
+		// CancelAgentTurn reaches the turn by whichever process runs it: the
+		// in-process registry, the lock holder's SIGTERM (a dispatching CLI
+		// process), or the server's local control socket (a turn inside
+		// tcp-serve/stdio-serve). A server process is never signalled for a
+		// turn cancel.
 		result, err := sdk.CancelAgentTurn(agentID)
 		if err != nil {
 			return err
 		}
 		if result.Scope == adkAgent.CancelScopeInProcess {
 			fmt.Printf("Cancelled the in-flight turn for agent %q.\n", result.AgentID)
+			return nil
+		}
+		if result.Scope == adkAgent.CancelScopeRemoteServer {
+			fmt.Printf("Cancelled the in-flight turn for agent %q on the server (pid %d); the server keeps running.\n", result.AgentID, result.PID)
 			return nil
 		}
 		fmt.Printf("Sent SIGTERM to pid %d (%s), which holds agent %q's session lock; its turn stops at the next cancellation checkpoint.\n",

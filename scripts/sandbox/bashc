@@ -8,5 +8,6 @@ CONTAINER_NAME=$(echo "$WS_PATH" | sed 's|^/||; s|/$||; s|/|_|g')
 # Workdir = the agent scratch dir at its real host path (same-path mount)
 exec docker exec -i \
   --workdir "${WS_PATH}/container-ws" \
+  --env "BASH_ENV=${WS_PATH}/container-ws/.bashenv" \
   "agent-sandbox-$CONTAINER_NAME" \
   /bin/bash "$@"

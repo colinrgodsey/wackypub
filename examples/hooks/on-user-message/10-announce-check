@@ -4,8 +4,8 @@
 # When an inbound turn originated from another agent, the wackypub call chain
 # propagates the AGENT2AGENT env var (D33): {"caller_id":..., "call_chain":...}.
 # This hook checks that header and, for agent-originated turns, prepends the
-# standard "[Message from agent: <caller_id>]" preamble to the turn text.
-# Human-originated turns (no AGENT2AGENT) pass through unchanged.
+# standard "[Message from agent: <caller_id>]" line followed by a single newline
+# to the turn text. Human-originated turns (no AGENT2AGENT) pass through unchanged.
 #
 # With this hook installed, the announce convention is enforced mechanically
 # on the receiving side - senders no longer need to self-announce.
@@ -14,10 +14,31 @@
 # Output: JSON on stdout: {"text": "<possibly annotated message>"}
 
 json_str() {
-	awk 'BEGIN{ORS=""} {gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); gsub(/\t/,"\\t"); gsub(/\r/,"\\r"); if(NR>1) printf "\\n"; printf "%s", $0}'
+	(cat; printf 'x') | awk '
+		BEGIN { ORS="" }
+		{
+			gsub(/\\/, "\\\\")
+			gsub(/"/, "\\\"")
+			gsub(/\t/, "\\t")
+			gsub(/\r/, "\\r")
+			if (NR > 1) printf "%s\\n", prev
+			prev = $0
+		}
+		END { printf "%s", substr(prev, 1, length(prev) - 1) }
+	'
 }
 
-TEXT=$(cat)
+already_announced() {
+	printf '%s\n' "$1" | awk '
+		/^\[Message from agent: / { found=1; exit }
+		/^\[.*\]$/ { next }
+		{ exit }
+		END { exit(found ? 0 : 1) }
+	'
+}
+
+TEXT=$(cat; printf 'x')
+TEXT=${TEXT%x}
 RAW=${AGENT2AGENT:-}
 
 # No A2A header means human-originated turn (or hook used outside an agent
@@ -25,7 +46,7 @@ RAW=${AGENT2AGENT:-}
 if [ -z "$RAW" ]; then
 	printf '{"text":"'
 	printf '%s' "$TEXT" | json_str
-	printf '"}'
+	printf '"}\n'
 	exit 0
 fi
 
@@ -41,22 +62,17 @@ fi
 if [ -z "$CALLER" ]; then
 	printf '{"text":"'
 	printf '%s' "$TEXT" | json_str
-	printf '"}'
+	printf '"}\n'
 	exit 0
 fi
 
-# Defensive: never double-stamp an already-announced turn.
-case "$TEXT" in
-	"[Message from agent: "*)
-		# Already announced (by this caller or an earlier chain link) - leave as-is.
-		;;
-	*)
-		TEXT="[Message from agent: $CALLER]
-
+# Defensive: never double-stamp an already-announced turn, even when another
+# bracketed hook line sits above it.
+if ! already_announced "$TEXT"; then
+	TEXT="[Message from agent: $CALLER]
 $TEXT"
-		;;
-esac
+fi
 
 printf '{"text":"'
 printf '%s' "$TEXT" | json_str
-printf '"}'
+printf '"}\n'

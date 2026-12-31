@@ -145,6 +145,8 @@ type HookOptions struct {
 	// this chain invocation. Any recognized HookAction.Type not in the honored set is
 	// ignored with a warning and never claims or truncates the chain.
 	AllowedActions []string
+	// dotEnv is agent-local policy; InitialEnv is call-supplied and must not control hook policy.
+	dotEnv map[string]string
 }
 
 // HookChainResult contains the final altered text, mutated environment variables,
@@ -234,17 +236,24 @@ func DiscoverHooks(agentDir string, event string) ([]string, error) {
 // in its process environment and the current text on stdin.
 // Warnings are returned as part of HookChainResult and optionally written to stderr.
 func RunHookChain(ctx context.Context, agentDir string, event string, initialText string, opts ...HookOptions) (*HookChainResult, error) {
-	if os.Getenv(EnvHooks) == "0" {
+	var opt HookOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+	dotEnv := opt.dotEnv
+	if dotEnv == nil {
+		loaded, err := LoadAgentDotEnv(agentDir)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load agent .env: %w", err)
+		}
+		dotEnv = loaded
+	}
+	if envValueWithOverlays([]map[string]string{dotEnv}, EnvHooks) == "0" {
 		return &HookChainResult{
 			Text:       initialText,
 			MutatedEnv: nil,
 			Warnings:   nil,
 		}, nil
-	}
-
-	var opt HookOptions
-	if len(opts) > 0 {
-		opt = opts[0]
 	}
 
 	var warnings []string
@@ -276,7 +285,7 @@ func RunHookChain(ctx context.Context, agentDir string, event string, initialTex
 	hookTimeout := time.Duration(DefaultHookTimeoutSeconds) * time.Second
 	if opt.Timeout > 0 {
 		hookTimeout = opt.Timeout
-	} else if envVal := os.Getenv(EnvHookTimeoutSeconds); envVal != "" {
+	} else if envVal := envValueWithOverlays([]map[string]string{dotEnv}, EnvHookTimeoutSeconds); envVal != "" {
 		if sec, err := strconv.Atoi(envVal); err == nil && sec > 0 {
 			hookTimeout = time.Duration(sec) * time.Second
 		}
@@ -289,7 +298,21 @@ func RunHookChain(ctx context.Context, agentDir string, event string, initialTex
 			currentEnvMap[kv[:idx]] = kv[idx+1:]
 		}
 	}
+	for k, v := range dotEnv {
+		if isDotEnvLockedName(k) {
+			continue
+		}
+		if v == dotEnvUnsetValue {
+			delete(currentEnvMap, k)
+			continue
+		}
+		currentEnvMap[k] = v
+	}
 	for k, v := range opt.InitialEnv {
+		if v == dotEnvUnsetValue {
+			delete(currentEnvMap, k)
+			continue
+		}
 		currentEnvMap[k] = v
 	}
 
@@ -573,7 +596,12 @@ func envSliceToMap(env []string) map[string]string {
 // hooks are registered (or hooks are disabled via WACKYPUB_HOOKS=0), it returns nil
 // immediately without marshaling the payload or allocating subprocess state.
 func runPreRunCommandHooks(ctx context.Context, agentDir, commandName, commandPath string, args, cmdEnv []string) *HookChainResult {
-	if os.Getenv(EnvHooks) == "0" {
+	dotEnv, err := LoadAgentDotEnv(agentDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: pre-run-command hook: %v\n", err)
+		return nil
+	}
+	if envValueWithOverlays([]map[string]string{dotEnv}, EnvHooks) == "0" {
 		return nil
 	}
 	hookPaths, err := DiscoverHooks(agentDir, EventPreRunCommand)
@@ -605,7 +633,7 @@ func runPreRunCommandHooks(ctx context.Context, agentDir, commandName, commandPa
 		return nil
 	}
 
-	res, err := RunHookChain(ctx, agentDir, EventPreRunCommand, string(data), HookOptions{InitialEnv: envMap})
+	res, err := RunHookChain(ctx, agentDir, EventPreRunCommand, string(data), HookOptions{InitialEnv: envMap, dotEnv: dotEnv})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: pre-run-command hook: %v\n", err)
 		return nil
@@ -645,7 +673,15 @@ type EndOfTurnPayload struct {
 // registered (or hooks are disabled via WACKYPUB_HOOKS=0), it returns nil immediately
 // with zero overhead.
 func runEndOfTurnHooks(ctx context.Context, agentDir string, payload EndOfTurnPayload) *HookChainResult {
-	if agentDir == "" || os.Getenv(EnvHooks) == "0" {
+	if agentDir == "" {
+		return nil
+	}
+	dotEnv, err := LoadAgentDotEnv(agentDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: end-of-turn hook: %v\n", err)
+		return nil
+	}
+	if envValueWithOverlays([]map[string]string{dotEnv}, EnvHooks) == "0" {
 		return nil
 	}
 	hookPaths, err := DiscoverHooks(agentDir, EventEndOfTurn)
@@ -663,7 +699,7 @@ func runEndOfTurnHooks(ctx context.Context, agentDir string, payload EndOfTurnPa
 		return nil
 	}
 
-	res, err := RunHookChain(ctx, agentDir, EventEndOfTurn, string(data))
+	res, err := RunHookChain(ctx, agentDir, EventEndOfTurn, string(data), HookOptions{dotEnv: dotEnv})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: end-of-turn hook: %v\n", err)
 		return nil
@@ -798,7 +834,15 @@ func turnCompletionReason(turnErr error, ctxErr error, sawBudgetNotice bool) (ev
 // it, so a slow script taxes teardown by at most the hook timeout, and a consumer that wants
 // long work should detach it inside the script.
 func runTurnCompletionHook(ctx context.Context, agentDir string, payload TurnCompletionPayload) {
-	if agentDir == "" || os.Getenv(EnvHooks) == "0" {
+	if agentDir == "" {
+		return
+	}
+	dotEnv, err := LoadAgentDotEnv(agentDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %s hook: %v\n", payload.Event, err)
+		return
+	}
+	if envValueWithOverlays([]map[string]string{dotEnv}, EnvHooks) == "0" {
 		return
 	}
 	hookPaths, err := DiscoverHooks(agentDir, payload.Event)
@@ -817,7 +861,8 @@ func runTurnCompletionHook(ctx context.Context, agentDir string, payload TurnCom
 	}
 
 	timeout := time.Duration(DefaultHookTimeoutSeconds) * time.Second
-	if envVal := os.Getenv(EnvHookTimeoutSeconds); envVal != "" {
+	envVal := envValueWithOverlays([]map[string]string{dotEnv}, EnvHookTimeoutSeconds)
+	if envVal != "" {
 		if secs, err := strconv.Atoi(envVal); err == nil && secs > 0 {
 			timeout = time.Duration(secs) * time.Second
 		}
@@ -825,7 +870,7 @@ func runTurnCompletionHook(ctx context.Context, agentDir string, payload TurnCom
 	hookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 
-	res, err := RunHookChain(hookCtx, agentDir, payload.Event, string(data))
+	res, err := RunHookChain(hookCtx, agentDir, payload.Event, string(data), HookOptions{dotEnv: dotEnv})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: %s hook: %v\n", payload.Event, err)
 		return

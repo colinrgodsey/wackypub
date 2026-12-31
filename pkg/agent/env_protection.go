@@ -44,6 +44,16 @@ func envEntryName(entry string) string {
 	return entry
 }
 
+func removeEnvEntries(env []string, name string) []string {
+	result := make([]string, 0, len(env))
+	for _, entry := range env {
+		if envEntryName(entry) != name {
+			result = append(result, entry)
+		}
+	}
+	return result
+}
+
 // harnessEnvFromBase returns the effective value of every harness-owned variable that the calling
 // process itself carries, using last-wins so a duplicated base entry resolves the way the child
 // would resolve it. This is what preserves normal inheritance: an agent that is itself an A2A callee
@@ -78,13 +88,18 @@ func childEnv(base []string, harness map[string]string, overlays ...map[string]s
 	for _, overlay := range overlays {
 		overlayNames = overlayNames[:0]
 		for name := range overlay {
-			if !isHarnessLockedEnvName(name) && name != WackyprocSupervisedEnvVar {
+			if !isDotEnvLockedName(name) {
 				overlayNames = append(overlayNames, name)
 			}
 		}
 		sort.Strings(overlayNames)
 		for _, name := range overlayNames {
-			env = append(env, fmt.Sprintf("%s=%s", name, overlay[name]))
+			value := overlay[name]
+			if value == dotEnvUnsetValue {
+				env = removeEnvEntries(env, name)
+				continue
+			}
+			env = append(env, fmt.Sprintf("%s=%s", name, value))
 		}
 	}
 
