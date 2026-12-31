@@ -245,6 +245,15 @@ apply to --listen only.`,
 		sdk.MaxToolTurns = GetMaxToolTurns()
 		sdk.CommandTimeoutSeconds = GetCommandTimeoutSeconds()
 
+		// Local control socket for same-machine turn cancels. Best-effort:
+		// without it, cancel refuses to signal the server instead of failing
+		// the whole serve.
+		if cleanupControl, err := adkAgent.ServeControlSocket(sdk); err != nil {
+			fmt.Fprintf(os.Stderr, "wackypub tcp-serve: control socket unavailable (%v); local cancels will refuse rather than signal the server\n", err)
+		} else {
+			defer cleanupControl()
+		}
+
 		tlsConf, err := tlsConfigForFlags()
 		if err != nil {
 			return err
@@ -356,6 +365,10 @@ apply to --listen only.`,
 			// not unblock Accept on a single-conn listener), then let in-flight
 			// turns finish or cancel per the existing cancellation semantics.
 			_ = lis.Close()
+			// End watch streams now: they are not turns, and GracefulStop would
+			// otherwise wait for them however long they run. Real turns are
+			// still waited for below.
+			sdk.CancelAllWatchStreams()
 			// Both at once: a client that is slow to finish on one listener must not delay
 			// the goodbye to the clients of the other.
 			var drain sync.WaitGroup

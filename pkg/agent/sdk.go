@@ -55,6 +55,13 @@ type AgentSDK struct {
 	CommandTimeoutSeconds int
 	lastHookEnvMu         sync.Mutex
 	lastHookEnv           map[string]map[string]string
+	// Watch-stream registry: live SubscribeSession cancellations and the
+	// sticky shutdown flag. Scoped to this instance so two SDKs in one
+	// process never cancel each other's watches.
+	watchMu       sync.Mutex
+	watchCancels  map[uint64]context.CancelFunc
+	watchShutdown bool
+	nextWatchID   uint64
 }
 
 var _ agentv1.AgentServiceServer = (*AgentSDK)(nil)
@@ -283,43 +290,62 @@ type inFlightTurnEntry struct {
 
 var (
 	inFlightTurnsMu sync.Mutex
-	inFlightTurns   = make(map[string]*inFlightTurnEntry)
+	// inFlightTurns is a FIFO queue per agent: entries are appended in
+	// arrival order and CancelTurn cancels the head (the turn actually
+	// running). Bridged streams are forwarded before the owning server
+	// takes the session lock, so a waiting prompt can arrive while the
+	// running turn is still in flight; replacing a single entry would
+	// make CancelTurn end the waiting prompt instead.
+	inFlightTurns = make(map[string][]*inFlightTurnEntry)
 )
 
-// registerInFlightTurn registers a cancel function for an agent's active turn.
-// Returns a cleanup function that deregisters the turn and invokes cancel.
+// registerInFlightTurn appends a cancel function for agentID to the FIFO
+// queue. Returns a cleanup function that deregisters this entry (by
+// pointer identity, keeping remaining entries in arrival order) and
+// invokes cancel.
 func registerInFlightTurn(agentID string, cancel context.CancelFunc) func() {
 	entry := &inFlightTurnEntry{cancel: cancel, startedAt: time.Now()}
 	inFlightTurnsMu.Lock()
-	// If a new turn starts for the same agent while one is registered
-	// (shouldn't happen under the session lock, but be safe):
-	// the new registration replaces the old; the old cancel is still
-	// called by its own defer when that stream completes.
-	inFlightTurns[agentID] = entry
+	inFlightTurns[agentID] = append(inFlightTurns[agentID], entry)
 	inFlightTurnsMu.Unlock()
-
 	return func() {
 		cancel()
 		inFlightTurnsMu.Lock()
-		if inFlightTurns[agentID] == entry {
+		entries := inFlightTurns[agentID]
+		for i, e := range entries {
+			if e == entry {
+				backing := entries
+				entries = append(entries[:i], entries[i+1:]...)
+				if i < len(backing)-1 {
+					// The shift left a duplicate of the last entry at the
+					// old last slot; clear it so the removed entry is not
+					// retained in the backing array.
+					backing[len(backing)-1] = nil
+				}
+				break
+			}
+		}
+		if len(entries) == 0 {
 			delete(inFlightTurns, agentID)
+		} else {
+			inFlightTurns[agentID] = entries
 		}
 		inFlightTurnsMu.Unlock()
 	}
 }
 
 // describeInFlightTurn reports whether agentID has a registered in-flight turn and, when it
-// does, how long it has been registered. The lock-hold alarm uses this to tell "a turn is
-// legitimately holding the lock" (reported with the turn's age) from "the lock is held with
-// no turn at all" (the incident signature, reported as an alarm).
+// does, how long the head (running) turn has been registered. The lock-hold alarm uses this
+// to tell "a turn is legitimately holding the lock" (reported with the turn's age) from
+// "the lock is held with no turn at all" (the incident signature, reported as an alarm).
 func describeInFlightTurn(agentID string) (bool, time.Duration) {
 	inFlightTurnsMu.Lock()
 	defer inFlightTurnsMu.Unlock()
-	entry, ok := inFlightTurns[agentID]
-	if !ok {
+	entries := inFlightTurns[agentID]
+	if len(entries) == 0 {
 		return false, 0
 	}
-	return true, time.Since(entry.startedAt)
+	return true, time.Since(entries[0].startedAt)
 }
 
 // CancelTurn implements the behavior defined in proto/wackypub/v1/agent.proto.
@@ -332,15 +358,21 @@ func (s *AgentSDK) CancelTurn(ctx context.Context, req *agentv1.CancelTurnReques
 		return nil, errAgentIDRequired
 	}
 
+	// Capture the head entry while holding the lock: the cleanup path
+	// shrinks the queue in place, so reading entries[0] after unlocking
+	// would race with a head entry exiting while another is queued.
 	inFlightTurnsMu.Lock()
-	entry, ok := inFlightTurns[agentID]
+	var head *inFlightTurnEntry
+	if entries := inFlightTurns[agentID]; len(entries) > 0 {
+		head = entries[0]
+	}
 	inFlightTurnsMu.Unlock()
 
-	if !ok || entry == nil {
+	if head == nil {
 		return nil, fmt.Errorf("no in-flight turn for agent %q", agentID)
 	}
 
-	entry.cancel()
+	head.cancel()
 	return &agentv1.CancelTurnResponse{}, nil
 }
 

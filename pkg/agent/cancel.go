@@ -5,13 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	agentv1 "github.com/colinrgodsey/wackypub/pkg/agent/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 // Cancellation scopes reported by CancelAgentTurn.
@@ -22,6 +26,10 @@ const (
 	// CancelScopeExternalProcess means the turn was running in another process, which
 	// received SIGTERM on the strength of holding the agent's session lock.
 	CancelScopeExternalProcess = "external-process"
+	// CancelScopeRemoteServer means the turn was running inside a tcp-serve (or
+	// stdio-serve) process and was cancelled through its local control socket,
+	// so the server itself was not signalled.
+	CancelScopeRemoteServer = "remote-server"
 )
 
 // sessionLockFileName is the lock file AcquireSessionLock creates; it is also where a
@@ -31,9 +39,10 @@ const sessionLockFileName = "session.lock"
 // TurnCancellation reports which turn a cancellation request reached.
 type TurnCancellation struct {
 	AgentID string
-	// Scope is CancelScopeInProcess or CancelScopeExternalProcess.
+	// Scope is CancelScopeInProcess, CancelScopeExternalProcess, or CancelScopeRemoteServer.
 	Scope string
-	// PID is the process that was signalled, set only for an external turn.
+	// PID is the lock holder's process: signalled for an external turn, or
+	// the server whose control socket was called for CancelScopeRemoteServer.
 	PID int
 	// Program is the holder's program name, for the acknowledgement line. Only the
 	// executable name is reported, never the full argv, because wackypub invocations
@@ -104,6 +113,24 @@ func (s *AgentSDK) CancelAgentTurn(agentID string) (TurnCancellation, error) {
 	if !holder.recognized {
 		return TurnCancellation{AgentID: agentID}, fmt.Errorf("refusing to cancel agent %q: its session lock is held by pid %d (%s), which is not a wackypub process - inspect it with `wackypub workspace locks` before signalling it by hand",
 			agentID, holder.pid, holder.program)
+	}
+	if holder.pid == os.Getpid() {
+		return TurnCancellation{}, fmt.Errorf("refusing to cancel agent %q: its session lock is held by this process, but the in-process turn registry has no turn to cancel", agentID)
+	}
+	// A server process holds the lock for every agent it serves, so SIGTERM
+	// would stop the server, not the turn. Never signal it: cancel through
+	// the server's local control socket (see serveControlSocketPath), and if
+	// there is no reachable control endpoint for that server, refuse and do
+	// nothing.
+	isServer, cmdlineOK := processIsServerProcess(holder.pid)
+	if !cmdlineOK {
+		return TurnCancellation{}, fmt.Errorf("refusing to cancel agent %q: session lock is held by pid %d (%s), but its command line could not be read, so it cannot be proven safe to signal", agentID, holder.pid, holder.program)
+	}
+	if isServer {
+		if err := s.cancelViaControlSocket(agentID, holder.pid); err != nil {
+			return TurnCancellation{}, fmt.Errorf("refusing to signal pid %d (%s) holding agent %q's session lock: it is a server process, and the turn could not be cancelled through its control socket (%v). Cancel it from the web page or a remote client instead", holder.pid, holder.program, agentID, err)
+		}
+		return TurnCancellation{AgentID: agentID, Scope: CancelScopeRemoteServer, PID: holder.pid, Program: holder.program}, nil
 	}
 	if err := syscall.Kill(holder.pid, syscall.SIGTERM); err != nil {
 		return TurnCancellation{AgentID: agentID}, fmt.Errorf("failed to send SIGTERM to pid %d holding agent %q's session lock: %w", holder.pid, agentID, err)
@@ -237,4 +264,83 @@ func processIsLive(pid int) bool {
 		return true
 	}
 	return errors.Is(err, syscall.EPERM)
+}
+
+// cancelViaControlSocket cancels agentID's in-flight turn by dialing the
+// local control socket of the server process holding its session lock.
+// The turn's own context is cancelled in the server process, so exactly
+// one turn ends and the server keeps serving every other agent. No bearer
+// token is involved: the socket is 0600 and same-user only.
+func (s *AgentSDK) cancelViaControlSocket(agentID string, serverPID int) error {
+	sockPath, err := serveControlSocketPath(serverPID)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	conn, err := grpc.NewClient("unix://"+sockPath,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", sockPath)
+		}),
+	)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := agentv1.NewAgentServiceClient(conn).CancelTurn(ctx, &agentv1.CancelTurnRequest{AgentId: agentID}); err != nil {
+		return err
+	}
+	return nil
+}
+
+// processIsServerProcess reports whether pid is a wackypub serve process
+// (tcp-serve or stdio-serve), which holds session locks for many agents
+// and must never receive a turn-cancel SIGTERM. Only the subcommand token
+// (the first positional argument, after argv[0] and any global flags) is
+// inspected, for classification; nothing about the command line is
+// reported. ok is false when the command line cannot be read, so callers
+// fail closed instead of signalling an unidentified process.
+func processIsServerProcess(pid int) (isServer, ok bool) {
+	if pid <= 0 {
+		return false, false
+	}
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil {
+		return false, false
+	}
+	tokens := strings.Split(string(data), "\x00")
+	if len(tokens) < 2 {
+		return false, true
+	}
+	skipNext := false
+	for _, tok := range tokens[1:] {
+		if tok == "" {
+			continue
+		}
+		if skipNext {
+			skipNext = false
+			continue
+		}
+		if strings.HasPrefix(tok, "-") {
+			if !strings.Contains(tok, "=") && isValueFlag(tok) {
+				skipNext = true
+			}
+			continue
+		}
+		// First positional token: the subcommand.
+		return tok == "tcp-serve" || tok == "stdio-serve", true
+	}
+	return false, true
+}
+
+// isValueFlag reports whether a global flag consumes the following argv
+// token as its value, so subcommand detection can skip it.
+func isValueFlag(tok string) bool {
+	switch tok {
+	case "--ws", "--max-tool-turns", "--command-timeout-seconds", "--model", "-m", "--api-key", "--config":
+		return true
+	}
+	return false
 }
