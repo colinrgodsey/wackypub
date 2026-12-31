@@ -531,7 +531,7 @@ func loadFolderAgentFromRuntime(agentDir, wsDir, agentID string, a2aMeta *A2AMet
 	}
 
 	// 4. Initialize LLM Model adapter
-	llmModel, err := NewModelForRuntime(context.Background(), runtimeCfg, agentID)
+	llmModel, err := newModelForRuntime(context.Background(), runtimeCfg, agentID, dotEnv)
 	if err != nil {
 		return nil, err
 	}

@@ -1228,7 +1228,7 @@ func asideInternal(s *AgentSDK, ctx context.Context, workspaceDir, agentID, ques
 		if cfg == nil || cfg == fa.RuntimeConfig {
 			return asideAgent, &denials, nil
 		}
-		fallbackModel, err := NewModelForRuntime(ctx, cfg, agentID)
+		fallbackModel, err := newModelForRuntime(ctx, cfg, agentID, fa.DotEnv)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1919,7 +1919,7 @@ func (s *AgentSDK) CompactSession(ctx context.Context, req *agentv1.CompactSessi
 			return nil, fmt.Errorf("failed to render system prompt for agent %s: %w", agentID, err)
 		}
 
-		overrideLLMModel, err := NewModelForRuntime(ctx, overrideRuntimeCfg, agentID)
+		overrideLLMModel, err := newModelForRuntime(ctx, overrideRuntimeCfg, agentID, dotEnv)
 		if err != nil {
 			return nil, err
 		}
@@ -1942,7 +1942,7 @@ func (s *AgentSDK) CompactSession(ctx context.Context, req *agentv1.CompactSessi
 			}
 			// Fallback levels of an explicit runtime_path: build the same no-tools disposable
 			// compaction agent from that level's config so the chain walk works here too.
-			fallbackModel, err := NewModelForRuntime(ctx, cfg, agentID)
+			fallbackModel, err := newModelForRuntime(ctx, cfg, agentID, dotEnv)
 			if err != nil {
 				return nil, nil, err
 			}

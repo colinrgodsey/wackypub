@@ -395,6 +395,10 @@ func loadRuntimeConfigFileWithOverlays(path string, overlays ...map[string]strin
 
 // NewModelForRuntime initializes an ADK model.LLM adapter according to runtimeCfg.Provider.
 func NewModelForRuntime(ctx context.Context, runtimeCfg *RuntimeConfig, agentID string) (model.LLM, error) {
+	return newModelForRuntime(ctx, runtimeCfg, agentID, nil)
+}
+
+func newModelForRuntime(ctx context.Context, runtimeCfg *RuntimeConfig, agentID string, dotEnv map[string]string) (model.LLM, error) {
 	if runtimeCfg == nil {
 		return nil, fmt.Errorf("runtime config cannot be nil")
 	}
@@ -405,7 +409,7 @@ func NewModelForRuntime(ctx context.Context, runtimeCfg *RuntimeConfig, agentID 
 	case "openai", "openai-compatible":
 		return NewOpenAIModel(runtimeCfg), nil
 	case "gemini":
-		geminiModel, err := CreateGeminiModel(ctx, runtimeCfg.Model, runtimeCfg.APIKey)
+		geminiModel, err := createGeminiModel(ctx, runtimeCfg.Model, runtimeCfg.APIKey, dotEnv)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create Gemini model for %s: %w", agentID, err)
 		}
