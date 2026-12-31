@@ -3,8 +3,6 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"io"
 	"net"
 	"net/http"
@@ -16,6 +14,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 
 	adkAgent "github.com/colinrgodsey/wackypub/pkg/agent"
 	agentv1 "github.com/colinrgodsey/wackypub/pkg/agent/v1"
@@ -63,15 +64,10 @@ func dialServeClient(t *testing.T, addr, token string) agentv1.AgentServiceClien
 	return agentv1.NewAgentServiceClient(conn)
 }
 
-// startBlockingTurn starts an AddAndGenerateTurnStream on the server directly
-// (no dispatching CLI, so the server process holds the session lock) and
-// drains the stream in a goroutine. It returns a cancel func for the client
-// context and the serve address.
-func startBlockingTurn(t *testing.T, client agentv1.AgentServiceClient, agentID string) context.CancelFunc {
-	return startBlockingTurnWithToken(t, client, agentID, "serversecret")
-}
-
-func startBlockingTurnWithToken(t *testing.T, client agentv1.AgentServiceClient, agentID, token string) context.CancelFunc {
+// startBlockingTurn starts an AddAndGenerateTurnStream on the server
+// directly (no dispatching CLI, so the server process holds the session
+// lock) and drains the stream in a goroutine.
+func startBlockingTurn(t *testing.T, client agentv1.AgentServiceClient, agentID, token string) context.CancelFunc {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	ctx = withBearer(ctx, token)
@@ -103,10 +99,17 @@ func waitForServerLock(t *testing.T, wsDir, agentID string) {
 	t.Fatalf("server turn never wrote %s", lockPath)
 }
 
-// A turn running inside tcp-serve is cancelled through the CancelTurn RPC
-// via the manifest route; the server process is not signalled and keeps
-// serving.
-func TestAgentCancel_ServerTurnCancelledViaRPC_ServerKeepsRunning(t *testing.T) {
+func assertProcessAlive(t *testing.T, cmd *exec.Cmd, what string) {
+	t.Helper()
+	if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatalf("%s exited unexpectedly: %v", what, err)
+	}
+}
+
+// A turn running inside tcp-serve is cancelled through the server's local
+// control socket; the server process is not signalled and keeps serving,
+// and a second agent's turn finishes undisturbed.
+func TestAgentCancel_ServerTurnCancelledViaControlSocket_SecondAgentUndisturbed(t *testing.T) {
 	t.Setenv("WACKYPUB_SERVE_TOKEN", "serversecret")
 	wsDir := t.TempDir()
 	mustWrite(t, filepath.Join(wsDir, adkAgent.RootMarkerFile), nil)
@@ -115,11 +118,20 @@ func TestAgentCancel_ServerTurnCancelledViaRPC_ServerKeepsRunning(t *testing.T) 
 	defer model.Close()
 	writeServeAgent(t, wsDir, "serveragent", model.URL)
 
+	// Second agent with an instant echo model.
+	echoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintln(w, `{"id":"c","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"echo reply"},"finish_reason":"stop"}]}`)
+	}))
+	defer echoSrv.Close()
+	writeServeAgent(t, wsDir, "otheragent", echoSrv.URL)
+
 	addr, serve := startServeWithAgent(t, wsDir, "serversecret")
 	defer func() { _ = serve.Process.Kill(); _, _ = serve.Process.Wait() }()
 
 	client := dialServeClient(t, addr, "serversecret")
-	cancelTurn := startBlockingTurn(t, client, "serveragent")
+	cancelTurn := startBlockingTurn(t, client, "serveragent", "serversecret")
 	defer cancelTurn()
 	select {
 	case <-hit:
@@ -127,12 +139,6 @@ func TestAgentCancel_ServerTurnCancelledViaRPC_ServerKeepsRunning(t *testing.T) 
 		t.Fatal("model never hit")
 	}
 	waitForServerLock(t, wsDir, "serveragent")
-
-	// Route the agent through tcp-bridge so local cancel can reach the server.
-	tokFile := filepath.Join(t.TempDir(), "token")
-	mustWrite(t, tokFile, []byte("serversecret\n"))
-	manifest := fmt.Sprintf("serveragent: %s tcp-bridge --remote %s --token-file %s\n", getWackypubBin(t), addr, tokFile)
-	mustWrite(t, filepath.Join(wsDir, adkAgent.RemoteManifestFile), []byte(manifest))
 
 	out, err := runBinary(t, wsDir, "agent", "serveragent", "cancel")
 	if err != nil {
@@ -142,21 +148,40 @@ func TestAgentCancel_ServerTurnCancelledViaRPC_ServerKeepsRunning(t *testing.T) 
 		t.Fatalf("cancel output = %q, want the remote-server acknowledgement", out)
 	}
 
-	// The model observed the cancellation (turn ended in the server).
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
-		t.Fatal("server turn did not stop after RPC cancel")
+		t.Fatal("server turn did not stop after control-socket cancel")
 	}
-	// The server process is still alive.
-	if err := serve.Process.Signal(syscall.Signal(0)); err != nil {
-		t.Fatalf("serve process exited after cancel: %v", err)
+	assertProcessAlive(t, serve, "serve process")
+
+	// The second agent completes a turn undisturbed.
+	ctx, cancelCtx := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelCtx()
+	ctx = withBearer(ctx, "serversecret")
+	stream, err := client.AddAndGenerateTurnStream(ctx, &agentv1.AddAndGenerateTurnStreamRequest{AgentId: "otheragent", UserMessage: "hi"})
+	if err != nil {
+		t.Fatalf("second agent turn: %v", err)
+	}
+	gotReply := false
+	for {
+		resp, err := stream.Recv()
+		if err != nil {
+			break
+		}
+		if resp.GetText() != "" {
+			gotReply = true
+		}
+	}
+	if !gotReply {
+		t.Fatal("second agent turn produced no reply")
 	}
 }
 
-// Without a manifest route the turn cannot be reached except by signalling
-// the server, so cancel refuses and does nothing.
-func TestAgentCancel_ServerTurnNoRoute_RefusesAndServerKeepsRunning(t *testing.T) {
+// When the server's control socket is gone (e.g. a server that does not
+// expose one), cancel refuses and does nothing: no signal, turn keeps
+// running.
+func TestAgentCancel_ServerTurnNoControlSocket_Refuses(t *testing.T) {
 	t.Setenv("WACKYPUB_SERVE_TOKEN", "serversecret")
 	wsDir := t.TempDir()
 	mustWrite(t, filepath.Join(wsDir, adkAgent.RootMarkerFile), nil)
@@ -169,7 +194,7 @@ func TestAgentCancel_ServerTurnNoRoute_RefusesAndServerKeepsRunning(t *testing.T
 	defer func() { _ = serve.Process.Kill(); _, _ = serve.Process.Wait() }()
 
 	client := dialServeClient(t, addr, "serversecret")
-	cancelTurn := startBlockingTurn(t, client, "serveragent")
+	cancelTurn := startBlockingTurn(t, client, "serveragent", "serversecret")
 	defer cancelTurn()
 	select {
 	case <-hit:
@@ -178,22 +203,75 @@ func TestAgentCancel_ServerTurnNoRoute_RefusesAndServerKeepsRunning(t *testing.T
 	}
 	waitForServerLock(t, wsDir, "serveragent")
 
+	// Remove the control socket for the serve PID, as if the server did not
+	// expose one.
+	sock := filepath.Join(os.TempDir(), fmt.Sprintf("wackypub-serve-%d.sock", serve.Process.Pid))
+	if err := os.Remove(sock); err != nil {
+		t.Fatalf("remove control socket: %v", err)
+	}
+
 	out, err := runBinary(t, wsDir, "agent", "serveragent", "cancel")
 	if err == nil {
-		t.Fatalf("cancel with no manifest route returned nil, want refusal; out=%s", out)
+		t.Fatalf("cancel with no control socket returned nil, want refusal; out=%s", out)
 	}
 	if !strings.Contains(out, "refusing to signal") {
 		t.Fatalf("output = %q, want refusal to signal the server", out)
 	}
-	// The turn is still running: the model has not observed a cancellation.
 	select {
 	case <-done:
 		t.Fatal("turn was cancelled despite refusal")
 	default:
 	}
-	if err := serve.Process.Signal(syscall.Signal(0)); err != nil {
-		t.Fatalf("serve process exited after refused cancel: %v", err)
+	assertProcessAlive(t, serve, "serve process")
+}
+
+// A bridged turn proxied through server A to server B is cancelled by a
+// CancelTurn RPC sent to server A: A cancels its forwarded stream, which
+// tears down the bridge turn on B.
+func TestCancelTurn_BridgedTurnViaServerACancelledAtA(t *testing.T) {
+	t.Setenv("WACKYPUB_SERVE_TOKEN", "bridgesecret")
+	// Server B: hosts the bridged agent with a blocking model.
+	wsB := t.TempDir()
+	mustWrite(t, filepath.Join(wsB, adkAgent.RootMarkerFile), nil)
+	done := make(chan struct{}, 1)
+	model, hit := blockingModel(t, done)
+	defer model.Close()
+	writeServeAgent(t, wsB, "bridgedagent", model.URL)
+	addrB, serveB := startServeWithAgent(t, wsB, "bridgesecret")
+	defer func() { _ = serveB.Process.Kill(); _, _ = serveB.Process.Wait() }()
+
+	// Server A: routes bridgedagent through tcp-bridge to B.
+	wsA := t.TempDir()
+	mustWrite(t, filepath.Join(wsA, adkAgent.RootMarkerFile), nil)
+	tokFile := filepath.Join(t.TempDir(), "token")
+	mustWrite(t, tokFile, []byte("bridgesecret\n"))
+	manifest := fmt.Sprintf("bridgedagent: %s tcp-bridge --remote %s --token-file %s\n", getWackypubBin(t), addrB, tokFile)
+	mustWrite(t, filepath.Join(wsA, adkAgent.RemoteManifestFile), []byte(manifest))
+	addrA, serveA := startServeWithAgent(t, wsA, "bridgesecret")
+	defer func() { _ = serveA.Process.Kill(); _, _ = serveA.Process.Wait() }()
+
+	clientA := dialServeClient(t, addrA, "bridgesecret")
+	cancelTurn := startBlockingTurn(t, clientA, "bridgedagent", "bridgesecret")
+	defer cancelTurn()
+	select {
+	case <-hit:
+	case <-time.After(10 * time.Second):
+		t.Fatal("model on server B never hit")
 	}
+
+	ctx, cancelCtx := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelCtx()
+	ctx = withBearer(ctx, "bridgesecret")
+	if _, err := clientA.CancelTurn(ctx, &agentv1.CancelTurnRequest{AgentId: "bridgedagent"}); err != nil {
+		t.Fatalf("CancelTurn via server A: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("bridged turn did not stop after CancelTurn at server A")
+	}
+	assertProcessAlive(t, serveA, "server A")
+	assertProcessAlive(t, serveB, "server B")
 }
 
 // SIGTERM with an open watch stream exits promptly: watch streams are
@@ -219,7 +297,6 @@ func TestTCPServe_SIGTERMWithOpenWatch_ExitsPromptly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	// Consume the initial snapshot so the watch is live-streaming.
 	if _, err := stream.Recv(); err != nil {
 		t.Fatalf("initial watch event: %v", err)
 	}
@@ -251,6 +328,55 @@ func TestTCPServe_SIGTERMWithOpenWatch_ExitsPromptly(t *testing.T) {
 	}
 }
 
+// SIGTERM with a watch on a bridged agent also exits promptly: bridged
+// SubscribeSession streams are registered in the watch registry too.
+func TestTCPServe_SIGTERMWithBridgedWatch_ExitsPromptly(t *testing.T) {
+	t.Setenv("WACKYPUB_SERVE_TOKEN", "bridgesecret")
+	wsB := t.TempDir()
+	mustWrite(t, filepath.Join(wsB, adkAgent.RootMarkerFile), nil)
+	agentDir := filepath.Join(wsB, "bridgedwatch")
+	if err := os.MkdirAll(agentDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(agentDir, "AGENTS.md"), []byte("bridgedwatch"))
+	_ = adkAgent.AppendSessionTurn(agentDir, "user", "hello")
+	addrB, serveB := startServeWithAgent(t, wsB, "bridgesecret")
+	defer func() { _ = serveB.Process.Kill(); _, _ = serveB.Process.Wait() }()
+
+	wsA := t.TempDir()
+	mustWrite(t, filepath.Join(wsA, adkAgent.RootMarkerFile), nil)
+	tokFile := filepath.Join(t.TempDir(), "token")
+	mustWrite(t, tokFile, []byte("bridgesecret\n"))
+	manifest := fmt.Sprintf("bridgedwatch: %s tcp-bridge --remote %s --token-file %s\n", getWackypubBin(t), addrB, tokFile)
+	mustWrite(t, filepath.Join(wsA, adkAgent.RemoteManifestFile), []byte(manifest))
+	addrA, serveA := startServeWithAgent(t, wsA, "bridgesecret")
+	defer func() { _ = serveA.Process.Kill(); _, _ = serveA.Process.Wait() }()
+
+	ctx, cancelWatch := context.WithCancel(context.Background())
+	defer cancelWatch()
+	ctx = withBearer(ctx, "bridgesecret")
+	clientA := dialServeClient(t, addrA, "bridgesecret")
+	stream, err := clientA.SubscribeSession(ctx, &agentv1.SubscribeSessionRequest{AgentId: "bridgedwatch"})
+	if err != nil {
+		t.Fatalf("subscribe bridged: %v", err)
+	}
+	if _, err := stream.Recv(); err != nil {
+		t.Fatalf("initial bridged watch event: %v", err)
+	}
+
+	if err := serveA.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("SIGTERM: %v", err)
+	}
+	waitErr := make(chan error, 1)
+	go func() { waitErr <- serveA.Wait() }()
+	select {
+	case <-waitErr:
+	case <-time.After(10 * time.Second):
+		t.Fatal("server A did not exit promptly with an open bridged watch stream")
+	}
+	assertProcessAlive(t, serveB, "server B")
+}
+
 // SIGTERM with a real turn running waits for the turn, then exits.
 func TestTCPServe_SIGTERMWithTurnRunning_WaitsForTurn(t *testing.T) {
 	wsDir := t.TempDir()
@@ -274,7 +400,7 @@ func TestTCPServe_SIGTERMWithTurnRunning_WaitsForTurn(t *testing.T) {
 	defer func() { _ = serve.Process.Kill(); _, _ = serve.Process.Wait() }()
 
 	client := dialServeClient(t, addr, "turnsecret")
-	cancelTurn := startBlockingTurnWithToken(t, client, "turnagent", "turnsecret")
+	cancelTurn := startBlockingTurn(t, client, "turnagent", "turnsecret")
 	defer cancelTurn()
 	select {
 	case <-hit:
@@ -285,7 +411,6 @@ func TestTCPServe_SIGTERMWithTurnRunning_WaitsForTurn(t *testing.T) {
 	if err := serve.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("SIGTERM: %v", err)
 	}
-	// While the turn runs, shutdown must wait.
 	waitErr := make(chan error, 1)
 	go func() { waitErr <- serve.Wait() }()
 	select {
@@ -293,7 +418,6 @@ func TestTCPServe_SIGTERMWithTurnRunning_WaitsForTurn(t *testing.T) {
 		t.Fatal("tcp-serve exited while a turn was still running")
 	case <-time.After(2 * time.Second):
 	}
-	// Let the turn finish; the server then exits.
 	close(release)
 	select {
 	case <-waitErr:

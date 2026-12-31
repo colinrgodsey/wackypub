@@ -55,6 +55,13 @@ type AgentSDK struct {
 	CommandTimeoutSeconds int
 	lastHookEnvMu         sync.Mutex
 	lastHookEnv           map[string]map[string]string
+	// Watch-stream registry: live SubscribeSession cancellations and the
+	// sticky shutdown flag. Scoped to this instance so two SDKs in one
+	// process never cancel each other's watches.
+	watchMu       sync.Mutex
+	watchCancels  map[uint64]context.CancelFunc
+	watchShutdown bool
+	nextWatchID   uint64
 }
 
 var _ agentv1.AgentServiceServer = (*AgentSDK)(nil)

@@ -1,45 +1,43 @@
 package agent
 
-import (
-	"context"
-	"sync"
-)
-
-// watchCancels tracks the cancel functions of live SubscribeSession watch
-// streams, keyed by a per-stream token. A server shutting down cancels
-// every watch here first, so GracefulStop only waits for real turns instead
-// of hanging on watch streams that would otherwise run until the client
-// disconnects.
-var (
-	watchCancelsMu sync.Mutex
-	watchCancels   = make(map[uint64]context.CancelFunc)
-	nextWatchID    uint64
-)
+import "context"
 
 // registerWatchCancel records cancel for a live watch stream and returns a
-// deregistration function the handler defers.
-func registerWatchCancel(cancel context.CancelFunc) func() {
-	watchCancelsMu.Lock()
-	nextWatchID++
-	id := nextWatchID
-	watchCancels[id] = cancel
-	watchCancelsMu.Unlock()
+// deregistration function the handler defers. When shutdown has already
+// begun, the stream is cancelled immediately so a late-registered watch
+// cannot hold GracefulStop open.
+func (s *AgentSDK) registerWatchCancel(cancel context.CancelFunc) func() {
+	s.watchMu.Lock()
+	if s.watchShutdown {
+		s.watchMu.Unlock()
+		cancel()
+		return func() {}
+	}
+	if s.watchCancels == nil {
+		s.watchCancels = make(map[uint64]context.CancelFunc)
+	}
+	s.nextWatchID++
+	id := s.nextWatchID
+	s.watchCancels[id] = cancel
+	s.watchMu.Unlock()
 	return func() {
-		watchCancelsMu.Lock()
-		delete(watchCancels, id)
-		watchCancelsMu.Unlock()
+		s.watchMu.Lock()
+		delete(s.watchCancels, id)
+		s.watchMu.Unlock()
 	}
 }
 
-// CancelAllWatchStreams ends every live watch stream immediately. Turn
-// streams are not registered here and are untouched.
+// CancelAllWatchStreams ends every live watch stream immediately and makes
+// shutdown sticky: any watch registering afterwards is cancelled at once.
+// Turn streams are not registered here and are untouched.
 func (s *AgentSDK) CancelAllWatchStreams() {
-	watchCancelsMu.Lock()
-	cancels := make([]context.CancelFunc, 0, len(watchCancels))
-	for _, c := range watchCancels {
+	s.watchMu.Lock()
+	s.watchShutdown = true
+	cancels := make([]context.CancelFunc, 0, len(s.watchCancels))
+	for _, c := range s.watchCancels {
 		cancels = append(cancels, c)
 	}
-	watchCancelsMu.Unlock()
+	s.watchMu.Unlock()
 	for _, c := range cancels {
 		c()
 	}

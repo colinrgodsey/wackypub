@@ -424,7 +424,7 @@ func (s *AgentSDK) SubscribeSession(req *agentv1.SubscribeSessionRequest, stream
 	// immediately (CancelAllWatchStreams) without touching real turns.
 	ctx, cancelWatch := context.WithCancel(stream.Context())
 	defer cancelWatch()
-	defer registerWatchCancel(cancelWatch)()
+	defer s.registerWatchCancel(cancelWatch)()
 
 	// Register in-process notification listener before reading initial snapshot
 	wakeCh, cleanup := globalBroker.register(agentDir)

@@ -266,20 +266,24 @@ func (s *RoutingServer) dispatch(ctx context.Context, fullMethod string, stream 
 		return stream.SendMsg(resp)
 	}
 
-	// CancelTurn is control-plane, not turn traffic: it cancels a turn in
-	// THIS process's in-flight registry. Re-routing it through the manifest
-	// would send it back through the same bridge that delivered it and loop
-	// until the hop cap, so dispatch it locally like InspectAgentLocks.
+	// CancelTurn is control-plane: it cancels a turn in THIS process's
+	// in-flight registry (native turns, and bridged turn streams proxied
+	// through this server - see the registration in the bridged streaming
+	// branch below). Only when no local turn is registered for the agent
+	// does it fall through to bridged forwarding, so a cancel aimed at a
+	// turn owned by another server still reaches it.
 	if methodName == "CancelTurn" {
-		cancelReq, ok := req.(*agentv1.CancelTurnRequest)
-		if !ok {
-			return status.Errorf(codes.InvalidArgument, "expected CancelTurnRequest")
+		if registered, _ := describeInFlightTurn(agentID); registered {
+			cancelReq, ok := req.(*agentv1.CancelTurnRequest)
+			if !ok {
+				return status.Errorf(codes.InvalidArgument, "expected CancelTurnRequest")
+			}
+			resp, err := targetSDK.CancelTurn(stream.Context(), cancelReq)
+			if err != nil {
+				return err
+			}
+			return stream.SendMsg(resp)
 		}
-		resp, err := targetSDK.CancelTurn(stream.Context(), cancelReq)
-		if err != nil {
-			return err
-		}
-		return stream.SendMsg(resp)
 	}
 
 	// All other methods: check REMOTE_MANIFEST for bridged routing
@@ -304,7 +308,18 @@ func (s *RoutingServer) dispatch(ctx context.Context, fullMethod string, stream 
 		}
 
 		if methodDesc.IsStreamingServer() {
-			cs, err := conn.NewStream(stream.Context(), &grpc.StreamDesc{
+			// Derive a cancellable forwarding context so CancelTurn (for
+			// turn streams) and server shutdown (for watch streams) can end
+			// a bridged stream from this process, not only the owning one.
+			fwdCtx, fwdCancel := context.WithCancel(stream.Context())
+			defer fwdCancel()
+			switch methodName {
+			case "AddAndGenerateTurnStream", "GenerateTurnStream":
+				defer registerInFlightTurn(agentID, fwdCancel)()
+			case "SubscribeSession":
+				defer targetSDK.registerWatchCancel(fwdCancel)()
+			}
+			cs, err := conn.NewStream(fwdCtx, &grpc.StreamDesc{
 				ServerStreams: true,
 			}, fullMethod)
 			if err != nil {

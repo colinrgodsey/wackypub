@@ -245,6 +245,15 @@ apply to --listen only.`,
 		sdk.MaxToolTurns = GetMaxToolTurns()
 		sdk.CommandTimeoutSeconds = GetCommandTimeoutSeconds()
 
+		// Local control socket for same-machine turn cancels. Best-effort:
+		// without it, cancel refuses to signal the server instead of failing
+		// the whole serve.
+		if cleanupControl, err := adkAgent.ServeControlSocket(sdk); err != nil {
+			fmt.Fprintf(os.Stderr, "wackypub tcp-serve: control socket unavailable (%v); local cancels will refuse rather than signal the server\n", err)
+		} else {
+			defer cleanupControl()
+		}
+
 		tlsConf, err := tlsConfigForFlags()
 		if err != nil {
 			return err
