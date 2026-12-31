@@ -16,7 +16,7 @@ require (
 	github.com/openai/openai-go/v3 v3.111.0
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
 	github.com/spf13/cobra v1.10.2
-	golang.org/x/image v0.45.0
+	golang.org/x/image v0.49.0
 	google.golang.org/adk/v2 v2.6.0
 	google.golang.org/genai v1.74.0
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260928230214-8a89bd6388cc
