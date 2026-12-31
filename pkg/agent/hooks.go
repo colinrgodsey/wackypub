@@ -299,9 +299,20 @@ func RunHookChain(ctx context.Context, agentDir string, event string, initialTex
 		}
 	}
 	for k, v := range dotEnv {
+		if isDotEnvLockedName(k) {
+			continue
+		}
+		if v == dotEnvUnsetValue {
+			delete(currentEnvMap, k)
+			continue
+		}
 		currentEnvMap[k] = v
 	}
 	for k, v := range opt.InitialEnv {
+		if v == dotEnvUnsetValue {
+			delete(currentEnvMap, k)
+			continue
+		}
 		currentEnvMap[k] = v
 	}
 
