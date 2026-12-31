@@ -50,6 +50,10 @@ type RuntimeConfig struct {
 	// or failing response. Unset keeps DefaultModelMaxRetries, the count the OpenAI SDK
 	// applied before this was operator-tunable; 0 disables retrying entirely.
 	MaxRetries *int `json:"maxRetries,omitempty"`
+	// RepeatCallLimit caps consecutive identical tool calls (same tool,
+	// arguments and result) in one turn. Unset selects
+	// DefaultRepeatCallLimit; 0 disables repeat detection.
+	RepeatCallLimit *int `json:"repeatCallLimit,omitempty"`
 	// MaxRetryDelaySeconds ceilings a single rate-limit wait. The OpenAI-compatible
 	// model dependency honors Retry-After with no ceiling at all, so a provider that
 	// answers 429 with Retry-After: 300 parks a turn for five minutes per retry. Unset
