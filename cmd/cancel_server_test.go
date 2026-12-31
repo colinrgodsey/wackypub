@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -488,4 +489,134 @@ func TestTCPServe_SIGTERMWithTurnRunning_WaitsForTurn(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("tcp-serve did not exit after the turn finished")
 	}
+}
+
+// Colin's reproduction: two prompts for the same bridged agent through a
+// front server. FIRST holds the turn, SECOND waits on the session lock.
+// CancelTurn on the front server must end FIRST (the running turn), leave
+// SECOND queued, and a second CancelTurn after FIRST ends must end SECOND.
+func TestCancelTurn_BridgedTwoPrompts_CancelsRunningThenWaiting(t *testing.T) {
+	t.Setenv("WACKYPUB_SERVE_TOKEN", "bridgesecret")
+	wsB := t.TempDir()
+	mustWrite(t, filepath.Join(wsB, adkAgent.RootMarkerFile), nil)
+	var mu sync.Mutex
+	var calls int32
+	hits := make(chan int32, 4)
+	cancelled := make(chan int32, 4)
+	release := make([]chan struct{}, 2)
+	for i := range release {
+		release[i] = make(chan struct{})
+	}
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		mu.Lock()
+		calls++
+		c := calls
+		mu.Unlock()
+		select {
+		case hits <- c:
+		default:
+		}
+		idx := int(c) - 1
+		if idx < 0 || idx > 1 {
+			idx = 1
+		}
+		select {
+		case <-release[idx]:
+		case <-r.Context().Done():
+			select {
+			case cancelled <- c:
+			default:
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"id":"c","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"reply-%d"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11}}`, c)
+	}))
+	defer model.Close()
+	writeServeAgent(t, wsB, "cc", model.URL)
+	addrB, serveB := startServeWithAgent(t, wsB, "bridgesecret")
+	defer func() { _ = serveB.Process.Kill(); _, _ = serveB.Process.Wait() }()
+
+	wsA := t.TempDir()
+	mustWrite(t, filepath.Join(wsA, adkAgent.RootMarkerFile), nil)
+	tokFile := filepath.Join(t.TempDir(), "token")
+	mustWrite(t, tokFile, []byte("bridgesecret\n"))
+	manifest := fmt.Sprintf("cc: %s tcp-bridge --remote %s --token-file %s\n", getWackypubBin(t), addrB, tokFile)
+	mustWrite(t, filepath.Join(wsA, adkAgent.RemoteManifestFile), []byte(manifest))
+	addrA, serveA := startServeWithAgent(t, wsA, "bridgesecret")
+	defer func() { _ = serveA.Process.Kill(); _, _ = serveA.Process.Wait() }()
+
+	startPrompt := func(text string) (agentv1.AgentService_AddAndGenerateTurnStreamClient, context.CancelFunc) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx = withBearer(ctx, "bridgesecret")
+		stream, err := dialServeClient(t, addrA, "bridgesecret").AddAndGenerateTurnStream(ctx, &agentv1.AddAndGenerateTurnStreamRequest{AgentId: "cc", UserMessage: text})
+		if err != nil {
+			cancel()
+			t.Fatalf("start prompt %q: %v", text, err)
+		}
+		return stream, cancel
+	}
+	cancelOnA := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		ctx = withBearer(ctx, "bridgesecret")
+		if _, err := dialServeClient(t, addrA, "bridgesecret").CancelTurn(ctx, &agentv1.CancelTurnRequest{AgentId: "cc"}); err != nil {
+			t.Fatalf("CancelTurn on A: %v", err)
+		}
+	}
+
+	firstStream, firstCancel := startPrompt("first")
+	defer firstCancel()
+	select {
+	case c := <-hits:
+		if c != 1 {
+			t.Fatalf("expected first model call, got %d", c)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("first prompt never reached the model")
+	}
+	secondStream, secondCancel := startPrompt("second")
+	defer secondCancel()
+	// Give SECOND time to forward and queue on the session lock behind FIRST.
+	time.Sleep(500 * time.Millisecond)
+
+	cancelOnA()
+	select {
+	case c := <-cancelled:
+		if c != 1 {
+			t.Fatalf("cancelled model call %d, want 1 (the running turn)", c)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("FIRST turn was not cancelled")
+	}
+	// SECOND must still be in flight and reach the model.
+	select {
+	case c := <-hits:
+		if c != 2 {
+			t.Fatalf("expected second model call, got %d", c)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("SECOND prompt never reached the model after FIRST was cancelled")
+	}
+	// A second cancel now ends SECOND.
+	cancelOnA()
+	select {
+	case c := <-cancelled:
+		if c != 2 {
+			t.Fatalf("cancelled model call %d, want 2 (the turn now running)", c)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("SECOND turn was not cancelled by the second CancelTurn")
+	}
+	// Both streams end without erroring the clients.
+	for _, st := range []agentv1.AgentService_AddAndGenerateTurnStreamClient{firstStream, secondStream} {
+		for {
+			if _, err := st.Recv(); err != nil {
+				break
+			}
+		}
+	}
+	assertProcessAlive(t, serveA, "server A")
+	assertProcessAlive(t, serveB, "server B")
 }

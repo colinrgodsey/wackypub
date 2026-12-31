@@ -313,14 +313,10 @@ func (s *RoutingServer) dispatch(ctx context.Context, fullMethod string, stream 
 
 		if methodDesc.IsStreamingServer() {
 			// Register the forwarded stream so CancelTurn on this server can
-			// end it. Only register when no turn is already registered for
-			// this agent: a second bridged request must not overwrite the
-			// entry for the turn actually in flight.
+			// end it, without overwriting a turn already in flight.
 			switch methodName {
 			case "AddAndGenerateTurnStream", "GenerateTurnStream":
-				if registered, _ := describeInFlightTurn(agentID); !registered {
-					defer registerInFlightTurn(agentID, fwdCancel)()
-				}
+				defer registerInFlightTurnIfAbsent(agentID, fwdCancel)()
 			case "SubscribeSession":
 				defer targetSDK.registerWatchCancel(fwdCancel)()
 			}

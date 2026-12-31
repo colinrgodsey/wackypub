@@ -315,6 +315,33 @@ func registerInFlightTurn(agentID string, cancel context.CancelFunc) func() {
 	}
 }
 
+// registerInFlightTurnIfAbsent registers cancel for agentID only when no
+// turn is already registered, atomically under the registry lock. Bridged
+// streams are forwarded before the owning server takes the session lock,
+// so a second prompt for the same agent can arrive while the first is
+// still queued or running; registering unconditionally would replace the
+// running turn's entry and make CancelTurn end the waiting prompt instead.
+// When the entry already exists, the returned cleanup is a no-op and the
+// stream's own deferred cancel still ends it when it completes.
+func registerInFlightTurnIfAbsent(agentID string, cancel context.CancelFunc) func() {
+	entry := &inFlightTurnEntry{cancel: cancel, startedAt: time.Now()}
+	inFlightTurnsMu.Lock()
+	if _, exists := inFlightTurns[agentID]; exists {
+		inFlightTurnsMu.Unlock()
+		return func() {}
+	}
+	inFlightTurns[agentID] = entry
+	inFlightTurnsMu.Unlock()
+	return func() {
+		cancel()
+		inFlightTurnsMu.Lock()
+		if inFlightTurns[agentID] == entry {
+			delete(inFlightTurns, agentID)
+		}
+		inFlightTurnsMu.Unlock()
+	}
+}
+
 // describeInFlightTurn reports whether agentID has a registered in-flight turn and, when it
 // does, how long it has been registered. The lock-hold alarm uses this to tell "a turn is
 // legitimately holding the lock" (reported with the turn's age) from "the lock is held with
