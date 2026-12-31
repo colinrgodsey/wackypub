@@ -83,6 +83,7 @@ done
 docker run -d \
     --name "agent-sandbox-$CONTAINER_NAME" \
     --restart unless-stopped \
+    --init \
     --workdir "$CONTAINER_WS" \
     "${MOUNTS[@]}" \
     agent-build-container:latest \
