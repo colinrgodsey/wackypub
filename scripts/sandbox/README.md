@@ -33,6 +33,12 @@ ln -s /path/to/skills/bashc /path/to/<ws_dir>/<agent_id>/skills/bashc
 From here, every `run_command` call with `command: "bash"` for that agent executes inside
 its container instead of on the host.
 
+## Agent `.bashenv`
+
+`bashc` passes `--env BASH_ENV=<agent>/container-ws/.bashenv` to `docker exec`. Bash reads that optional file **inside the container** before every `bash -c` command; it is the agent's own quick, silent export file, for example `export PATH="$PWD/bin:$PATH"`. If the file is absent, nothing changes and no message is printed. The host shell never reads it.
+
+On the NUC, the container's `/tmp` is disk-backed (`overlay`) and is not a bind mount of the NUC's in-memory `/tmp`, so `/tmp` is fine for temporary files.
+
 ## Mount model (same-path, all three)
 
 `agent-sandbox.sh` bind-mounts exactly three host directories into the container, each at
@@ -102,6 +108,11 @@ The repo runs no shell tests in CI, so the validator's tests are a plain script
 run by hand:
 
     scripts/sandbox/test-sandbox-mounts.sh
+
+`test-bashc.sh` checks the wrapper with a mock Docker and, when `BASHC_TEST_WS` names an existing agent workspace, runs the same checks in that already-running sandbox. It never creates or restarts a container:
+
+    scripts/sandbox/test-bashc.sh
+    BASHC_TEST_WS=/path/to/agent scripts/sandbox/test-bashc.sh
 
 It exercises every acceptance rule: no-file behaviour, valid `ro`/`rw` parsing,
 every refusal case above, symlink resolution, and file ownership/mode checks.

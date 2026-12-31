@@ -42,6 +42,12 @@ You can `cd` anywhere within the three mounts, but avoid relying on cwd when wor
 - **No host state leaks in.** Host environment variables and processes are not visible. Do not expect host-set env vars to be present in bashc commands.
 - **The container is persistent.** It survives across your turns and host reboots. Files you leave in container-ws stay put - use it as your durable scratch, same as scratchpad but for files.
 
+## Your own `.bashenv`
+
+`bashc` sets `BASH_ENV` to `<workspace>/<agent>/container-ws/.bashenv` **inside the container**. Bash reads that optional file before every `bash -c` command. It is your own file: keep it quick and silent, with exports such as `export PATH="$PWD/bin:$PATH"`. If it is absent, nothing changes and no message is printed. It is read only inside the container, never by the host shell.
+
+In the current NUC sandbox, `/tmp` is disk-backed (`overlay`), not the NUC's in-memory `/tmp`, so `/tmp` is fine for temporary files.
+
 ## Etiquette
 
 1. **Your worktree only.** Absolute rule. If a task needs a different worktree, tell the coordinator.
