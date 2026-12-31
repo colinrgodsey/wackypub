@@ -82,6 +82,86 @@ func capOversizedEgressResponse(llmResponse *model.LLMResponse, llmResponseError
 // tolerated before the turn is aborted (D101 P1.4).
 const failureBreakerThreshold = 10
 
+// DefaultRepeatCallLimit is the per-turn cap on consecutive identical tool
+// calls (same tool, arguments and result) when runtime.json sets no
+// repeatCallLimit. Polling is legitimate work: a wait loop checking a job
+// every few seconds for a minute or more makes dozens of identical calls,
+// so the default is deliberately high (30) - well above normal waits -
+// while still ending a genuinely stuck turn. Set repeatCallLimit to 0 to
+// switch repeat detection off, or to a smaller number to be stricter.
+const DefaultRepeatCallLimit = 30
+
+// effectiveRepeatCallLimit resolves the per-agent repeat limit: unset
+// selects DefaultRepeatCallLimit, 0 disables detection, any other value is
+// taken as the limit.
+func effectiveRepeatCallLimit(runtimeCfg *RuntimeConfig) int {
+	if runtimeCfg != nil && runtimeCfg.RepeatCallLimit != nil {
+		return *runtimeCfg.RepeatCallLimit
+	}
+	return DefaultRepeatCallLimit
+}
+
+// repeatSignature fingerprints one tool call exactly: tool name, canonical
+// arguments, and the exact result (or exact error text when the call
+// failed). Any difference in any component is a different signature.
+func repeatSignature(toolName string, args, result map[string]any, err error) string {
+	if err != nil {
+		return fmt.Sprintf("%s|%s|err:%s", toolName, canonicalArgsHash(args), err.Error())
+	}
+	b, merr := json.Marshal(result)
+	if merr != nil {
+		b = []byte(fmt.Sprintf("%v", result))
+	}
+	h := sha256.Sum256(b)
+	return fmt.Sprintf("%s|%s|%x", toolName, canonicalArgsHash(args), h)
+}
+
+// noteRepeatCall records one completed tool call in the tracker's repeat
+// streak. When the streak reaches the note threshold it returns a copy of
+// the result carrying a short neutral "note" field; when it reaches the
+// limit it trips the tracker and the next BeforeModelCallbacks ends the
+// turn. A different signature resets the streak.
+func noteRepeatCall(tracker *TurnUsageTracker, toolName string, args, result map[string]any, err error, limit int) map[string]any {
+	if tracker == nil || limit <= 0 {
+		return nil
+	}
+	sig := repeatSignature(toolName, args, result, err)
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	if tracker.RepeatTripped {
+		return nil
+	}
+	if sig == tracker.RepeatSignature {
+		tracker.RepeatCount++
+	} else {
+		tracker.RepeatSignature = sig
+		tracker.RepeatCount = 1
+		tracker.RepeatNoted = false
+	}
+	if tracker.RepeatCount >= limit {
+		tracker.RepeatTripped = true
+		tracker.RepeatMessage = fmt.Sprintf("the same tool call was repeated %d times in a row with the same result", tracker.RepeatCount)
+		return nil
+	}
+	noteThreshold := limit / 2
+	if noteThreshold < 2 {
+		noteThreshold = 2
+	}
+	if tracker.RepeatCount == noteThreshold && !tracker.RepeatNoted {
+		tracker.RepeatNoted = true
+		if result == nil {
+			return map[string]any{"note": fmt.Sprintf("this call gave the same result %d times in a row", tracker.RepeatCount)}
+		}
+		annotated := make(map[string]any, len(result)+1)
+		for k, v := range result {
+			annotated[k] = v
+		}
+		annotated["note"] = fmt.Sprintf("this call gave the same result %d times in a row", tracker.RepeatCount)
+		return annotated
+	}
+	return nil
+}
+
 // failureSnippet collapses whitespace and rune-safely shortens an error to a
 // single-line snippet suitable for user-visible abort messages.
 func failureSnippet(err error) string {
@@ -353,6 +433,14 @@ type TurnUsageTracker struct {
 	MaxToolTurnsHit           bool
 	TurnStartedAt             time.Time
 
+	// Exact-repeat tracking: consecutive calls with the same tool, arguments
+	// and result. Distinct from the failure breaker, which only covers errors.
+	RepeatSignature string
+	RepeatCount     int
+	RepeatNoted     bool
+	RepeatTripped   bool
+	RepeatMessage   string
+
 	// Consecutive-identical-failure circuit breaker state (D101 P1.4), reset per turn.
 	ConsecutiveFailureSignature string
 	ConsecutiveFailureCount     int
@@ -402,6 +490,11 @@ func (t *TurnUsageTracker) Reset() {
 	t.ConsecutiveFailureCount = 0
 	t.FailureBreakerTripped = false
 	t.FailureBreakerMessage = ""
+	t.RepeatSignature = ""
+	t.RepeatCount = 0
+	t.RepeatNoted = false
+	t.RepeatTripped = false
+	t.RepeatMessage = ""
 }
 
 // BuildADKAgentWithConfigAndTracker constructs a Google ADK LLMAgent for an agent directory, applying RuntimeConfig settings and tracking turn usage.
@@ -486,9 +579,15 @@ func buildADKAgentWithConfigAndTracker(agentID string, renderedPrompt string, ma
 
 	// Always keep the consecutive-failure reset wired to AfterToolCallback (D101 P1.4:
 	// a successful tool run clears the failure breaker even when no visibility sink is used).
+	repeatLimit := effectiveRepeatCallLimit(runtimeCfg)
 	afterToolCallbacks = append([]llmagent.AfterToolCallback{func(ctx agent.Context, t tool.Tool, args, result map[string]any, err error) (map[string]any, error) {
 		if err == nil && tracker != nil {
 			resetConsecutiveToolFailure(tracker)
+		}
+		if !isCompaction && tracker != nil && repeatLimit > 0 && t != nil {
+			if annotated := noteRepeatCall(tracker, t.Name(), args, result, err, repeatLimit); annotated != nil {
+				return annotated, nil
+			}
 		}
 		return nil, nil
 	}}, afterToolCallbacks...)
@@ -630,6 +729,19 @@ func buildADKAgentWithConfigAndTracker(agentID string, renderedPrompt string, ma
 					if req.Config.ThinkingConfig == nil {
 						req.Config.ThinkingConfig = thinkingConfig
 					}
+				}
+				// Repeat stop: the same call with the same result kept recurring.
+				// Stop before the next model call, like the tool-turn limit, so
+				// the session stays intact and the caller sees the reason.
+				if !isCompaction && tracker != nil && tracker.RepeatTripped {
+					return &model.LLMResponse{
+						Content: &genai.Content{
+							Role: "model",
+							Parts: []*genai.Part{
+								{Text: fmt.Sprintf("[Stopped: %s - send another message to continue.]", tracker.RepeatMessage)},
+							},
+						},
+					}, nil
 				}
 				// Mid-turn context budget check (D63, D68, D88)
 				// If accumulated tool context reaches or exceeds contextWindow threshold on subsequent tool turns (ModelCalls > 1),
