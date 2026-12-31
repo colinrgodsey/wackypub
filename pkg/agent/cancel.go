@@ -41,7 +41,8 @@ type TurnCancellation struct {
 	AgentID string
 	// Scope is CancelScopeInProcess, CancelScopeExternalProcess, or CancelScopeRemoteServer.
 	Scope string
-	// PID is the process that was signalled, set only for an external turn.
+	// PID is the lock holder's process: signalled for an external turn, or
+	// the server whose control socket was called for CancelScopeRemoteServer.
 	PID int
 	// Program is the holder's program name, for the acknowledgement line. Only the
 	// executable name is reported, never the full argv, because wackypub invocations
@@ -265,22 +266,16 @@ func processIsLive(pid int) bool {
 	return errors.Is(err, syscall.EPERM)
 }
 
-// serveControlSocketPath is the Unix socket tcp-serve listens on for
-// same-machine CancelTurn requests, named by the server's PID so a cancel
-// can tell a live server's socket from a stale one left by a dead process.
-// It lives in os.TempDir() rather than the workspace because Unix socket
-// paths are capped at 108 bytes, which workspace paths routinely exceed.
-func serveControlSocketPath(pid int) string {
-	return filepath.Join(os.TempDir(), fmt.Sprintf("wackypub-serve-%d.sock", pid))
-}
-
 // cancelViaControlSocket cancels agentID's in-flight turn by dialing the
 // local control socket of the server process holding its session lock.
 // The turn's own context is cancelled in the server process, so exactly
 // one turn ends and the server keeps serving every other agent. No bearer
 // token is involved: the socket is 0600 and same-user only.
 func (s *AgentSDK) cancelViaControlSocket(agentID string, serverPID int) error {
-	sockPath := serveControlSocketPath(serverPID)
+	sockPath, err := serveControlSocketPath(serverPID)
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	conn, err := grpc.NewClient("unix://"+sockPath,

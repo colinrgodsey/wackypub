@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -107,8 +108,8 @@ func assertProcessAlive(t *testing.T, cmd *exec.Cmd, what string) {
 }
 
 // A turn running inside tcp-serve is cancelled through the server's local
-// control socket; the server process is not signalled and keeps serving,
-// and a second agent's turn finishes undisturbed.
+// control socket; the server process is not signalled, and a second agent's
+// turn that is in flight at the same time finishes undisturbed.
 func TestAgentCancel_ServerTurnCancelledViaControlSocket_SecondAgentUndisturbed(t *testing.T) {
 	t.Setenv("WACKYPUB_SERVE_TOKEN", "serversecret")
 	wsDir := t.TempDir()
@@ -118,14 +119,22 @@ func TestAgentCancel_ServerTurnCancelledViaControlSocket_SecondAgentUndisturbed(
 	defer model.Close()
 	writeServeAgent(t, wsDir, "serveragent", model.URL)
 
-	// Second agent with an instant echo model.
-	echoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// Second agent on a gated model: it stays in flight until released, so
+	// the cancel below lands while both turns are running.
+	otherHit := make(chan struct{}, 1)
+	otherRelease := make(chan struct{})
+	otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case otherHit <- struct{}{}:
+		default:
+		}
+		<-otherRelease
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintln(w, `{"id":"c","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"echo reply"},"finish_reason":"stop"}]}`)
+		fmt.Fprintln(w, `{"id":"c","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"other reply"},"finish_reason":"stop"}]}`)
 	}))
-	defer echoSrv.Close()
-	writeServeAgent(t, wsDir, "otheragent", echoSrv.URL)
+	defer otherSrv.Close()
+	writeServeAgent(t, wsDir, "otheragent", otherSrv.URL)
 
 	addr, serve := startServeWithAgent(t, wsDir, "serversecret")
 	defer func() { _ = serve.Process.Kill(); _, _ = serve.Process.Wait() }()
@@ -140,6 +149,21 @@ func TestAgentCancel_ServerTurnCancelledViaControlSocket_SecondAgentUndisturbed(
 	}
 	waitForServerLock(t, wsDir, "serveragent")
 
+	// Start the second agent's turn and confirm it is in flight before the cancel.
+	ctx, cancelCtx := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancelCtx()
+	ctx = withBearer(ctx, "serversecret")
+	otherStream, err := client.AddAndGenerateTurnStream(ctx, &agentv1.AddAndGenerateTurnStreamRequest{AgentId: "otheragent", UserMessage: "hi"})
+	if err != nil {
+		t.Fatalf("second agent turn: %v", err)
+	}
+	select {
+	case <-otherHit:
+	case <-time.After(10 * time.Second):
+		t.Fatal("second agent model never hit")
+	}
+
+	// Cancel the first agent while both turns are running.
 	out, err := runBinary(t, wsDir, "agent", "serveragent", "cancel")
 	if err != nil {
 		t.Fatalf("cancel failed: %v\n%s", err, out)
@@ -147,7 +171,6 @@ func TestAgentCancel_ServerTurnCancelledViaControlSocket_SecondAgentUndisturbed(
 	if !strings.Contains(out, "on the server") {
 		t.Fatalf("cancel output = %q, want the remote-server acknowledgement", out)
 	}
-
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
@@ -155,27 +178,68 @@ func TestAgentCancel_ServerTurnCancelledViaControlSocket_SecondAgentUndisturbed(
 	}
 	assertProcessAlive(t, serve, "serve process")
 
-	// The second agent completes a turn undisturbed.
-	ctx, cancelCtx := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancelCtx()
-	ctx = withBearer(ctx, "serversecret")
-	stream, err := client.AddAndGenerateTurnStream(ctx, &agentv1.AddAndGenerateTurnStreamRequest{AgentId: "otheragent", UserMessage: "hi"})
-	if err != nil {
-		t.Fatalf("second agent turn: %v", err)
-	}
-	gotReply := false
+	// The second agent is still in flight: release its model and verify the
+	// full reply arrives undisturbed.
+	close(otherRelease)
+	reply := ""
 	for {
-		resp, err := stream.Recv()
+		resp, err := otherStream.Recv()
 		if err != nil {
 			break
 		}
 		if resp.GetText() != "" {
-			gotReply = true
+			reply = resp.GetText()
 		}
 	}
-	if !gotReply {
-		t.Fatal("second agent turn produced no reply")
+	if reply != "other reply" {
+		t.Fatalf("second agent reply = %q, want %q", reply, "other reply")
 	}
+}
+
+// The control socket lives in a fixed per-user directory, not $TMPDIR, so a
+// cancel issued with a different TMPDIR than the server still finds it.
+func TestAgentCancel_ServerTurn_DifferentTMPDIR(t *testing.T) {
+	t.Setenv("WACKYPUB_SERVE_TOKEN", "serversecret")
+	wsDir := t.TempDir()
+	mustWrite(t, filepath.Join(wsDir, adkAgent.RootMarkerFile), nil)
+	done := make(chan struct{}, 1)
+	model, hit := blockingModel(t, done)
+	defer model.Close()
+	writeServeAgent(t, wsDir, "serveragent", model.URL)
+
+	addr, serve := startServeWithAgent(t, wsDir, "serversecret")
+	defer func() { _ = serve.Process.Kill(); _, _ = serve.Process.Wait() }()
+
+	client := dialServeClient(t, addr, "serversecret")
+	cancelTurn := startBlockingTurn(t, client, "serveragent", "serversecret")
+	defer cancelTurn()
+	select {
+	case <-hit:
+	case <-time.After(10 * time.Second):
+		t.Fatal("model never hit")
+	}
+	waitForServerLock(t, wsDir, "serveragent")
+
+	// Cancel from a shell whose TMPDIR differs from the server's.
+	bin := getWackypubBin(t)
+	cmd := exec.Command(bin, "--ws", wsDir, "agent", "serveragent", "cancel")
+	cmd.Dir = wsDir
+	cmd.Env = append(os.Environ(), "TMPDIR="+t.TempDir())
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("cancel with different TMPDIR failed: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "on the server") {
+		t.Fatalf("cancel output = %q, want the remote-server acknowledgement", out.String())
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("server turn did not stop")
+	}
+	assertProcessAlive(t, serve, "serve process")
 }
 
 // When the server's control socket is gone (e.g. a server that does not
@@ -205,7 +269,7 @@ func TestAgentCancel_ServerTurnNoControlSocket_Refuses(t *testing.T) {
 
 	// Remove the control socket for the serve PID, as if the server did not
 	// expose one.
-	sock := filepath.Join(os.TempDir(), fmt.Sprintf("wackypub-serve-%d.sock", serve.Process.Pid))
+	sock := filepath.Join(os.TempDir(), fmt.Sprintf("wackypub-ctl-%d", os.Getuid()), fmt.Sprintf("wackypub-serve-%d.sock", serve.Process.Pid))
 	if err := os.Remove(sock); err != nil {
 		t.Fatalf("remove control socket: %v", err)
 	}

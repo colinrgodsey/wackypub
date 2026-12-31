@@ -294,8 +294,12 @@ func (s *RoutingServer) dispatch(ctx context.Context, fullMethod string, stream 
 
 	route, bridged := manifest.Lookup(agentID)
 	if bridged {
-		// Bridged path: forward transparently over the bridge subprocess gRPC connection
-		conn, cleanup, err := dialBridgeConn(stream.Context(), targetSDK.WorkspaceDir, agentID, route)
+		// Bridged path: forward transparently over the bridge subprocess gRPC connection.
+		// A derived cancellable context threads CancelTurn (turn streams) and
+		// server shutdown (watch streams) through the dial and the forward.
+		fwdCtx, fwdCancel := context.WithCancel(stream.Context())
+		defer fwdCancel()
+		conn, cleanup, err := dialBridgeConn(fwdCtx, targetSDK.WorkspaceDir, agentID, route)
 		if err != nil {
 			return err
 		}
@@ -308,14 +312,15 @@ func (s *RoutingServer) dispatch(ctx context.Context, fullMethod string, stream 
 		}
 
 		if methodDesc.IsStreamingServer() {
-			// Derive a cancellable forwarding context so CancelTurn (for
-			// turn streams) and server shutdown (for watch streams) can end
-			// a bridged stream from this process, not only the owning one.
-			fwdCtx, fwdCancel := context.WithCancel(stream.Context())
-			defer fwdCancel()
+			// Register the forwarded stream so CancelTurn on this server can
+			// end it. Only register when no turn is already registered for
+			// this agent: a second bridged request must not overwrite the
+			// entry for the turn actually in flight.
 			switch methodName {
 			case "AddAndGenerateTurnStream", "GenerateTurnStream":
-				defer registerInFlightTurn(agentID, fwdCancel)()
+				if registered, _ := describeInFlightTurn(agentID); !registered {
+					defer registerInFlightTurn(agentID, fwdCancel)()
+				}
 			case "SubscribeSession":
 				defer targetSDK.registerWatchCancel(fwdCancel)()
 			}
