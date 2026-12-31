@@ -1,5 +1,5 @@
 # Stage 1: Build binaries
-FROM golang:1.26.12 AS builder
+FROM golang:1.27.5 AS builder
 
 # wackyacp (github.com/colinrgodsey/wackyacp) is a separate repo, not a submodule of
 # this one - pin to a specific commit SHA, not a branch, so a rebuild months from now
