@@ -42,6 +42,12 @@ You can `cd` anywhere within the three mounts, but avoid relying on cwd when wor
 - **No host state leaks in.** Host environment variables and processes are not visible. Do not expect host-set env vars to be present in bashc commands.
 - **The container is persistent.** It survives across your turns and host reboots. Files you leave in container-ws stay put - use it as your durable scratch, same as scratchpad but for files.
 
+## Your own `.bashenv`
+
+`bashc` sets `BASH_ENV` to `<workspace>/<agent>/container-ws/.bashenv` **inside the container**. Bash reads that optional file for every non-interactive command, including `bash -c` and bash scripts. It is your own file: keep it quick and silent, with an absolute export such as `export PATH="/home/agent/container-ws/bin:$PATH"` (adjust that path). Avoid `$PWD`, since nested scripts inherit and prepend it again. If it is absent, nothing changes and no message is printed. It is read only inside the container, never by the host shell.
+
+The container's `/tmp` is part of its own file system, not the host's `/tmp`, so `/tmp` is fine for temporary files.
+
 ## Etiquette
 
 1. **Your worktree only.** Absolute rule. If a task needs a different worktree, tell the coordinator.
