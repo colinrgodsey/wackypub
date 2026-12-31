@@ -270,7 +270,7 @@ func TestAgentCancel_ServerTurnNoControlSocket_Refuses(t *testing.T) {
 
 	// Remove the control socket for the serve PID, as if the server did not
 	// expose one.
-	sock := filepath.Join(os.TempDir(), fmt.Sprintf("wackypub-ctl-%d", os.Getuid()), fmt.Sprintf("wackypub-serve-%d.sock", serve.Process.Pid))
+	sock := filepath.Join("/tmp", fmt.Sprintf("wackypub-ctl-%d", os.Getuid()), fmt.Sprintf("wackypub-serve-%d.sock", serve.Process.Pid))
 	if err := os.Remove(sock); err != nil {
 		t.Fatalf("remove control socket: %v", err)
 	}
