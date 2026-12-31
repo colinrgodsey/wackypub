@@ -88,6 +88,8 @@ func TestTailMaxSeq_CorruptFinalLine_ScansLog(t *testing.T) {
 
 // testOverBoundLine is the smallest text size whose marshaled turn line exceeds
 // tailMaxSeek, for the seq back-seek over-bound tests.
+const testScannerOverflowLine = MaxSessionLineBytes + 1024*1024
+const testOverBoundLine = MaxPersistTurnBytes + 512*1024
 
 // TestSeqTailWorker is invoked as a subprocess by TestNextSeq_AfterLargeFinalLine_CrossProcess:
 // a fresh process has an empty seqAllocBump, so the allocation must come entirely from the
