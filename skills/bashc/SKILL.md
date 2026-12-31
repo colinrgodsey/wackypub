@@ -44,9 +44,9 @@ You can `cd` anywhere within the three mounts, but avoid relying on cwd when wor
 
 ## Your own `.bashenv`
 
-`bashc` sets `BASH_ENV` to `<workspace>/<agent>/container-ws/.bashenv` **inside the container**. Bash reads that optional file before every `bash -c` command. It is your own file: keep it quick and silent, with exports such as `export PATH="$PWD/bin:$PATH"`. If it is absent, nothing changes and no message is printed. It is read only inside the container, never by the host shell.
+`bashc` sets `BASH_ENV` to `<workspace>/<agent>/container-ws/.bashenv` **inside the container**. Bash reads that optional file for every non-interactive command, including `bash -c` and bash scripts. It is your own file: keep it quick and silent, with an absolute export such as `export PATH="/home/agent/container-ws/bin:$PATH"` (adjust that path). Avoid `$PWD`, since nested scripts inherit and prepend it again. If it is absent, nothing changes and no message is printed. It is read only inside the container, never by the host shell.
 
-In the current NUC sandbox, `/tmp` is disk-backed (`overlay`), not the NUC's in-memory `/tmp`, so `/tmp` is fine for temporary files.
+The container's `/tmp` is part of its own file system, not the host's `/tmp`, so `/tmp` is fine for temporary files.
 
 ## Etiquette
 
