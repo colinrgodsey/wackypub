@@ -1039,6 +1039,13 @@ message AddAndGenerateTurnStreamRequest {
 
   // a2a_metadata optionally carries Agent2Agent attribution context (D33).
   A2AMetadata a2a_metadata = 4;
+
+  // report_waiting opts in to waiting/started signals (additive, default
+  // false). When set and the agent's session lock is held, the server
+  // sends one response with waiting set before blocking on the lock, and
+  // one with started set once the lock is held. Without it nothing
+  // changes: no waiting, no started, first-to-get-the-lock as always.
+  bool report_waiting = 5;
 }
 
 // AddAndGenerateTurnStreamResponse is one streamed unit of an add-and-generate turn: either
@@ -1058,6 +1065,19 @@ message AddAndGenerateTurnStreamResponse {
 
   // tool_call_update reports a tool invocation outcome (additive; empty when not present).
   ToolCallUpdate tool_call_update = 5;
+
+  // waiting is set on the single acknowledgement sent when the client
+  // opted in with report_waiting and the session lock is held. text is
+  // empty on such a message. Additive: old clients ignore it.
+  bool waiting = 6;
+  // started is set once the session lock is held and the turn is about to
+  // run (only when the client opted in). An idle agent sends started
+  // immediately and no waiting.
+  bool started = 7;
+
+  // position is how many waiters are ahead, set only on waiting
+  // responses (0 when the lock is held by a turn that has not queued).
+  int32 position = 8;
 }
 
 // AddAndGenerateTurnRequest specifies parameters for the non-streaming add-and-generate twin.

@@ -2,11 +2,15 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -189,6 +193,164 @@ func AcquireSessionLock(agentDir string) (*SessionLock, error) {
 	return AcquireSessionLockContext(shutdownSignalContext(), agentDir)
 }
 
+// The wait line: when session.lock is contended, a caller takes a ticket
+// instead of racing every waiter against the lock. A ticket is a small
+// file in <agentDir>/wait-tickets/ that its owner holds a flock on for
+// the duration of the wait. Only a caller with no earlier ticket locked
+// may try for session.lock. A ticket whose process died is unlocked by
+// the kernel, so the next caller simply passes it and removes the file:
+// no timeouts, no pid checks, no cleanup job. The line decides who tries
+// next, never who may write - an older wackypub that knows no tickets
+// still works, it just does not stand in line. Ticket creation failure
+// (read-only folder, full disk) falls back to plain polling as before.
+const waitTicketsDirName = "wait-tickets"
+
+func waitTicketsDir(agentDir string) string { return filepath.Join(agentDir, waitTicketsDirName) }
+
+// takeWaitTicket creates and locks a ticket file and returns its path and
+// handle. The handle must stay open until the ticket is claimed or the
+// wait is abandoned; closing it releases the flock.
+func takeWaitTicket(agentDir string) (string, *os.File, error) {
+	dir := waitTicketsDir(agentDir)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return "", nil, err
+	}
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
+		return "", nil, err
+	}
+	path := filepath.Join(dir, fmt.Sprintf("%020d-%d-%s.ticket", time.Now().UnixNano(), os.Getpid(), hex.EncodeToString(suffix)))
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0644)
+	if err != nil {
+		return "", nil, err
+	}
+	_, _ = f.WriteString(fmt.Sprintf("%d\n", os.Getpid()))
+	_ = f.Sync()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		os.Remove(path)
+		return "", nil, err
+	}
+	registerWaitTicket(agentDir, path)
+	return path, f, nil
+}
+
+// waitLineClear reports whether no earlier ticket is locked any more.
+// Earlier tickets that are unlocked (their owner died) are removed.
+var (
+	waitTicketMu sync.Mutex
+	waitTickets  = make(map[string]map[string]struct{}) // agentDir -> ticket paths held by this process
+)
+
+func registerWaitTicket(agentDir, path string) {
+	waitTicketMu.Lock()
+	defer waitTicketMu.Unlock()
+	if waitTickets[agentDir] == nil {
+		waitTickets[agentDir] = make(map[string]struct{})
+	}
+	waitTickets[agentDir][path] = struct{}{}
+}
+
+func unregisterWaitTicket(agentDir, path string) {
+	waitTicketMu.Lock()
+	defer waitTicketMu.Unlock()
+	if m := waitTickets[agentDir]; m != nil {
+		delete(m, path)
+		if len(m) == 0 {
+			delete(waitTickets, agentDir)
+		}
+	}
+}
+
+func waitTicketHeldLocally(agentDir, path string) bool {
+	waitTicketMu.Lock()
+	defer waitTicketMu.Unlock()
+	_, ok := waitTickets[agentDir][path]
+	return ok
+}
+
+// waitLineClear reports whether no earlier ticket is held any more. A
+// ticket held by this process (in the registry) is alive; a ticket
+// whose recorded owner PID is dead is removed and passed. Flock probing
+// cannot make this call inside one process (flock converts rather than
+// conflicts), so the registry plus the recorded PID is the authority.
+func waitLineClear(agentDir, ownPath string) bool {
+	entries, err := os.ReadDir(waitTicketsDir(agentDir))
+	if err != nil {
+		return true
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if name == filepath.Base(ownPath) || !strings.HasSuffix(name, ".ticket") {
+			continue
+		}
+		if name >= filepath.Base(ownPath) {
+			continue
+		}
+		full := filepath.Join(waitTicketsDir(agentDir), name)
+		if waitTicketHeldLocally(agentDir, full) {
+			return false
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			continue
+		}
+		pid, perr := strconv.Atoi(strings.TrimSpace(string(data)))
+		if perr != nil || pid <= 0 || processIsLive(pid) {
+			return false
+		}
+		os.Remove(full)
+	}
+	return true
+}
+
+// sweepDeadTickets removes ticket files whose recorded owner PID is dead
+// and which this process does not hold.
+func sweepDeadTickets(agentDir string) {
+	entries, err := os.ReadDir(waitTicketsDir(agentDir))
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".ticket") {
+			continue
+		}
+		full := filepath.Join(waitTicketsDir(agentDir), e.Name())
+		if waitTicketHeldLocally(agentDir, full) {
+			continue
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			continue
+		}
+		pid, perr := strconv.Atoi(strings.TrimSpace(string(data)))
+		if perr == nil && pid > 0 && !processIsLive(pid) {
+			os.Remove(full)
+		}
+	}
+}
+
+// countWaitTickets reports how many tickets are waiting ahead of a new
+// one, for the waiting signal. Best-effort: a directory read at probe
+// time.
+func countWaitTickets(agentDir string) int {
+	entries, err := os.ReadDir(waitTicketsDir(agentDir))
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".ticket") {
+			n++
+		}
+	}
+	return n
+}
+
 // AcquireSessionLockContext acquires an exclusive POSIX lock (flock) on <agent_dir>/session.lock,
 // polling with LOCK_NB so the wait is cancellable. It mirrors wackyacp's D117 pattern
 // (internal/session/session.go AcquireLock): a raw blocking flock would never wake when the
@@ -214,13 +376,35 @@ func AcquireSessionLockContext(ctx context.Context, agentDir string) (*SessionLo
 	// contended is set on the first EWOULDBLOCK so the wait-visibility line prints ONCE
 	// instead of every 25ms tick.
 	contended := false
+	var ticket *os.File
+	var ticketPath string
 	var (
 		namedHolder string
 		holderDue   time.Time
 	)
 	for {
+		if ticket != nil && !waitLineClear(agentDir, ticketPath) {
+			select {
+			case <-ctx.Done():
+				ticket.Close()
+				os.Remove(ticketPath)
+				file.Close()
+				return nil, fmt.Errorf("acquiring lock on %s: %w", lockPath, ctx.Err())
+			case <-ticker.C:
+				continue
+			}
+		}
 		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
+			if ticket != nil {
+				ticket.Close()
+				os.Remove(ticketPath)
+				unregisterWaitTicket(agentDir, ticketPath)
+			} else {
+				// Fast path: still sweep tickets whose owners died, so a
+				// killed waiter never leaves a file behind.
+				sweepDeadTickets(agentDir)
+			}
 			if contended {
 				fmt.Fprintf(os.Stderr, "session.lock: acquired lock on %s after waiting\n", lockPath)
 			}
@@ -235,6 +419,12 @@ func AcquireSessionLockContext(ctx context.Context, agentDir string) (*SessionLo
 			contended = true
 			fmt.Fprintf(os.Stderr, "waiting for session.lock on %s (held by another process)\n", lockPath)
 			holderDue = time.Now().Add(lockWaitGrace)
+			// Stand in line: take a ticket so waiters are served in
+			// order. Ticket failure falls back to plain polling.
+			if p, f, terr := takeWaitTicket(agentDir); terr == nil {
+				ticket = f
+				ticketPath = p
+			}
 		}
 
 		// Only a wait that is already stuck pays for a holder lookup, and then at most once per
@@ -251,9 +441,17 @@ func AcquireSessionLockContext(ctx context.Context, agentDir string) (*SessionLo
 
 		select {
 		case <-ctx.Done():
+			if ticket != nil {
+				ticket.Close()
+				os.Remove(ticketPath)
+				unregisterWaitTicket(agentDir, ticketPath)
+			}
 			file.Close()
 			return nil, fmt.Errorf("acquiring lock on %s: %w", lockPath, ctx.Err())
 		case <-ticker.C:
+			if ticket != nil && !waitLineClear(agentDir, ticketPath) {
+				continue
+			}
 		}
 	}
 

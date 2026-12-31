@@ -979,7 +979,7 @@ func (s *AgentSDK) generateTurnImplWorkspace(ctx context.Context, workspaceDir, 
 // response chunks as they arrive under a single lock. Hook warnings are surfaced via the
 // optional onWarning callback(s) rather than emitted into the text stream.
 func (s *AgentSDK) addAndGenerateTurnStreamImpl(ctx context.Context, agentID string, userMessage string, onWarning ...func(string)) iter.Seq2[string, error] {
-	return s.addAndGenerateTurnStreamImplWorkspace(ctx, "", agentID, userMessage, onWarning...)
+	return s.addAndGenerateTurnStreamImplWorkspace(ctx, "", agentID, userMessage, false, nil, nil, onWarning...)
 }
 
 // addAndGenerateTurnStreamImplWorkspace is addAndGenerateTurnStreamImpl against an
@@ -1002,7 +1002,7 @@ func logHookWarnings(agentID string, warnings []string) {
 	}
 }
 
-func (s *AgentSDK) addAndGenerateTurnStreamImplWorkspace(ctx context.Context, workspaceDir, agentID, userMessage string, onWarning ...func(string)) iter.Seq2[string, error] {
+func (s *AgentSDK) addAndGenerateTurnStreamImplWorkspace(ctx context.Context, workspaceDir, agentID, userMessage string, reportWaiting bool, onWaiting func(ahead int), onStarted func(), onWarning ...func(string)) iter.Seq2[string, error] {
 	return func(yield func(string, error) bool) {
 		if agentID == "" {
 			yield("", errAgentIDRequired)
@@ -1028,10 +1028,18 @@ func (s *AgentSDK) addAndGenerateTurnStreamImplWorkspace(ctx context.Context, wo
 			return
 		}
 
+		if reportWaiting && onWaiting != nil {
+			if holder, herr := sessionLockHolder(agentDir); herr == nil && holder.held {
+				onWaiting(countWaitTickets(agentDir))
+			}
+		}
 		lock, err := AcquireSessionLockContext(ctx, agentDir)
 		if err != nil {
 			yield("", fmt.Errorf("failed to acquire session lock: %w", err))
 			return
+		}
+		if reportWaiting && onStarted != nil {
+			onStarted()
 		}
 		defer lock.Release()
 
@@ -1377,7 +1385,7 @@ func (s *AgentSDK) addAndGenerateTurnImpl(ctx context.Context, agentID string, u
 func (s *AgentSDK) addAndGenerateTurnImplWorkspace(ctx context.Context, workspaceDir, agentID, userMessage string) (*GenerateTurnResult, error) {
 	var warnings []string
 	var chunks []string
-	for chunk, err := range s.addAndGenerateTurnStreamImplWorkspace(ctx, workspaceDir, agentID, userMessage, func(w string) {
+	for chunk, err := range s.addAndGenerateTurnStreamImplWorkspace(ctx, workspaceDir, agentID, userMessage, false, nil, nil, func(w string) {
 		warnings = append(warnings, w)
 	}) {
 		if err != nil {
@@ -1438,6 +1446,23 @@ func (s *AgentSDK) AddAndGenerateTurnStream(req *agentv1.AddAndGenerateTurnStrea
 	}
 	items := make(chan aagItem, 8)
 	warnings := make(chan string, 8)
+	type waitSignal struct {
+		started bool
+		ahead   int
+	}
+	signals := make(chan waitSignal, 2)
+	onWaiting := func(ahead int) {
+		select {
+		case signals <- waitSignal{ahead: ahead}:
+		default:
+		}
+	}
+	onStarted := func() {
+		select {
+		case signals <- waitSignal{started: true}:
+		default:
+		}
+	}
 	go func() {
 		defer close(items)
 		defer close(warnings)
@@ -1464,7 +1489,7 @@ func (s *AgentSDK) AddAndGenerateTurnStream(req *agentv1.AddAndGenerateTurnStrea
 			case <-ctx.Done():
 			}
 		}
-		for chunk, err := range s.addAndGenerateTurnStreamImplWorkspace(ctx, wsDir, agentID, userMsg, onWarning) {
+		for chunk, err := range s.addAndGenerateTurnStreamImplWorkspace(ctx, wsDir, agentID, userMsg, req.GetReportWaiting(), onWaiting, onStarted, onWarning) {
 			select {
 			case items <- aagItem{chunk: chunk, err: err}:
 			case <-ctx.Done():
@@ -1479,6 +1504,14 @@ func (s *AgentSDK) AddAndGenerateTurnStream(req *agentv1.AddAndGenerateTurnStrea
 			return ctx.Err()
 		case <-sink.Notify():
 			if err := sendAAGToolEvents(stream, sink.Drain()); err != nil {
+				return err
+			}
+		case sig := <-signals:
+			if sig.started {
+				if err := stream.Send(&agentv1.AddAndGenerateTurnStreamResponse{Started: true}); err != nil {
+					return err
+				}
+			} else if err := stream.Send(&agentv1.AddAndGenerateTurnStreamResponse{Waiting: true, Position: int32(sig.ahead)}); err != nil {
 				return err
 			}
 		case w := <-warnings:
