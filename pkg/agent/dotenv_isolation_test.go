@@ -258,3 +258,93 @@ printf '{}\n'
 		t.Error("hook loading changed the shared process environment")
 	}
 }
+
+func TestPreRunCommandHookCannotBeDisabledByToolEnv(t *testing.T) {
+	wsDir := setupDotenvIsolationWorkspace(t)
+	t.Setenv(EnvHooks, "1")
+	agentDir := setupDotenvIsolationAgent(t, wsDir, "agent-a", "")
+	toolsDir := filepath.Join(agentDir, "tools")
+	if err := os.MkdirAll(toolsDir, 0755); err != nil {
+		t.Fatalf("create tools directory: %v", err)
+	}
+	toolPath := filepath.Join(toolsDir, "guarded.sh")
+	toolScript := `#!/bin/sh
+printf ran > tool-ran.marker
+printf 'tool-ran'
+`
+	writeDotenvIsolationFile(t, toolPath, toolScript)
+	if err := os.Chmod(toolPath, 0755); err != nil {
+		t.Fatalf("make tool executable: %v", err)
+	}
+	hookDir := filepath.Join(agentDir, "hooks", EventPreRunCommand)
+	if err := os.MkdirAll(hookDir, 0755); err != nil {
+		t.Fatalf("create hook directory: %v", err)
+	}
+	hookPath := filepath.Join(hookDir, "00-guard.sh")
+	hookScript := `#!/bin/sh
+printf ran > hook-ran.marker
+printf '{"action":{"type":"short_circuit","output":"hook-ran"}}\n'
+`
+	writeDotenvIsolationFile(t, hookPath, hookScript)
+	if err := os.Chmod(hookPath, 0755); err != nil {
+		t.Fatalf("make hook executable: %v", err)
+	}
+
+	output, _, err := executeTool(context.Background(), agentDir, "guarded.sh", toolPath, ExecToolArgs{Env: map[string]string{EnvHooks: "0"}}, nil)
+	if err != nil {
+		t.Fatalf("execute guarded tool: %v", err)
+	}
+	if !strings.Contains(output, "hook-ran") {
+		t.Error("tool environment disabled the pre-run-command hook")
+	}
+	if _, err := os.Stat(filepath.Join(agentDir, "hook-ran.marker")); err != nil {
+		t.Error("pre-run-command hook did not run")
+	}
+	if _, err := os.Stat(filepath.Join(agentDir, "tool-ran.marker")); !os.IsNotExist(err) {
+		t.Error("real tool ran despite the hook short circuit")
+	}
+}
+
+func TestPreRunCommandHookTimeoutCannotBeShortenedByToolEnv(t *testing.T) {
+	wsDir := setupDotenvIsolationWorkspace(t)
+	t.Setenv(EnvHooks, "1")
+	t.Setenv(EnvHookTimeoutSeconds, "10")
+	agentDir := setupDotenvIsolationAgent(t, wsDir, "agent-a", "")
+	toolsDir := filepath.Join(agentDir, "tools")
+	if err := os.MkdirAll(toolsDir, 0755); err != nil {
+		t.Fatalf("create tools directory: %v", err)
+	}
+	toolPath := filepath.Join(toolsDir, "guarded.sh")
+	toolScript := `#!/bin/sh
+printf ran > tool-ran.marker
+printf 'tool-ran'
+`
+	writeDotenvIsolationFile(t, toolPath, toolScript)
+	if err := os.Chmod(toolPath, 0755); err != nil {
+		t.Fatalf("make tool executable: %v", err)
+	}
+	hookDir := filepath.Join(agentDir, "hooks", EventPreRunCommand)
+	if err := os.MkdirAll(hookDir, 0755); err != nil {
+		t.Fatalf("create hook directory: %v", err)
+	}
+	hookPath := filepath.Join(hookDir, "00-slow-guard.sh")
+	hookScript := `#!/bin/sh
+sleep 2
+printf '{"action":{"type":"short_circuit","output":"hook-finished"}}\n'
+`
+	writeDotenvIsolationFile(t, hookPath, hookScript)
+	if err := os.Chmod(hookPath, 0755); err != nil {
+		t.Fatalf("make hook executable: %v", err)
+	}
+
+	output, _, err := executeTool(context.Background(), agentDir, "guarded.sh", toolPath, ExecToolArgs{Env: map[string]string{EnvHookTimeoutSeconds: "1"}}, nil)
+	if err != nil {
+		t.Fatalf("execute guarded tool: %v", err)
+	}
+	if !strings.Contains(output, "hook-finished") {
+		t.Error("tool environment shortened the pre-run-command hook timeout")
+	}
+	if _, err := os.Stat(filepath.Join(agentDir, "tool-ran.marker")); !os.IsNotExist(err) {
+		t.Error("real tool ran after the hook timeout was bypassed")
+	}
+}

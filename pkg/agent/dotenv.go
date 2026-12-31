@@ -144,11 +144,3 @@ func expandEnvWithOverlays(data string, overlays ...map[string]string) string {
 		return envValueWithOverlays(overlays, key)
 	})
 }
-
-func agentEnvValue(agentDir, key string) (string, error) {
-	dotEnv, err := LoadAgentDotEnv(agentDir)
-	if err != nil {
-		return "", err
-	}
-	return envValueWithOverlays([]map[string]string{dotEnv}, key), nil
-}
