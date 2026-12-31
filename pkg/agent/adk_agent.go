@@ -117,19 +117,23 @@ func repeatSignature(toolName string, args, result map[string]any, err error) st
 }
 
 // noteRepeatCall records one completed tool call in the tracker's repeat
-// streak. When the streak reaches the note threshold it returns a copy of
-// the result carrying a short neutral "note" field; when it reaches the
-// limit it trips the tracker and the next BeforeModelCallbacks ends the
-// turn. A different signature resets the streak.
-func noteRepeatCall(tracker *TurnUsageTracker, toolName string, args, result map[string]any, err error, limit int) map[string]any {
+// streak. When the streak reaches the note threshold it annotates the
+// result map in place with a short neutral "note" field and reports true;
+// the callback then returns nil, nil so later callbacks (tool-call
+// visibility) still run and the finished call is reported. Failed calls
+// never get a note - the error must reach the model untouched. When the
+// streak reaches the limit it trips the tracker and the next
+// BeforeModelCallbacks ends the turn. A different signature resets the
+// streak.
+func noteRepeatCall(tracker *TurnUsageTracker, toolName string, args, result map[string]any, err error, limit int) bool {
 	if tracker == nil || limit <= 0 {
-		return nil
+		return false
 	}
 	sig := repeatSignature(toolName, args, result, err)
 	tracker.mu.Lock()
 	defer tracker.mu.Unlock()
 	if tracker.RepeatTripped {
-		return nil
+		return false
 	}
 	if sig == tracker.RepeatSignature {
 		tracker.RepeatCount++
@@ -141,7 +145,10 @@ func noteRepeatCall(tracker *TurnUsageTracker, toolName string, args, result map
 	if tracker.RepeatCount >= limit {
 		tracker.RepeatTripped = true
 		tracker.RepeatMessage = fmt.Sprintf("the same tool call was repeated %d times in a row with the same result", tracker.RepeatCount)
-		return nil
+		return false
+	}
+	if err != nil || result == nil {
+		return false
 	}
 	noteThreshold := limit / 2
 	if noteThreshold < 2 {
@@ -149,17 +156,10 @@ func noteRepeatCall(tracker *TurnUsageTracker, toolName string, args, result map
 	}
 	if tracker.RepeatCount == noteThreshold && !tracker.RepeatNoted {
 		tracker.RepeatNoted = true
-		if result == nil {
-			return map[string]any{"note": fmt.Sprintf("this call gave the same result %d times in a row", tracker.RepeatCount)}
-		}
-		annotated := make(map[string]any, len(result)+1)
-		for k, v := range result {
-			annotated[k] = v
-		}
-		annotated["note"] = fmt.Sprintf("this call gave the same result %d times in a row", tracker.RepeatCount)
-		return annotated
+		result["note"] = fmt.Sprintf("this call gave the same result %d times in a row", tracker.RepeatCount)
+		return true
 	}
-	return nil
+	return false
 }
 
 // failureSnippet collapses whitespace and rune-safely shortens an error to a
@@ -585,9 +585,10 @@ func buildADKAgentWithConfigAndTracker(agentID string, renderedPrompt string, ma
 			resetConsecutiveToolFailure(tracker)
 		}
 		if !isCompaction && tracker != nil && repeatLimit > 0 && t != nil {
-			if annotated := noteRepeatCall(tracker, t.Name(), args, result, err, repeatLimit); annotated != nil {
-				return annotated, nil
-			}
+			// Annotate in place and return nil, nil: a non-nil return would
+			// stop the callback chain and hide the finished call from the
+			// visibility callbacks that run after this one.
+			_ = noteRepeatCall(tracker, t.Name(), args, result, err, repeatLimit)
 		}
 		return nil, nil
 	}}, afterToolCallbacks...)

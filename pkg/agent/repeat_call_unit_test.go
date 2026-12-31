@@ -8,15 +8,19 @@ import (
 
 func TestNoteRepeatCall_ExactRepeatTripsAtLimit(t *testing.T) {
 	tracker := &TurnUsageTracker{}
-	res := map[string]any{"result": "done"}
-	if out := noteRepeatCall(tracker, "test_tool.sh", nil, res, nil, 3); out != nil {
-		t.Fatalf("first call: expected no annotation, got %v", out)
+	fresh := func() map[string]any { return map[string]any{"result": "done"} }
+	if noteRepeatCall(tracker, "run_command", nil, fresh(), nil, 3) {
+		t.Fatal("first call: unexpected annotation")
 	}
-	if out := noteRepeatCall(tracker, "test_tool.sh", nil, res, nil, 3); out == nil || out["note"] != "this call gave the same result 2 times in a row" {
-		t.Fatalf("second call: expected the neutral note, got %v", out)
+	res := fresh()
+	if !noteRepeatCall(tracker, "run_command", nil, res, nil, 3) {
+		t.Fatal("second call: expected the neutral note")
 	}
-	if out := noteRepeatCall(tracker, "test_tool.sh", nil, res, nil, 3); out != nil {
-		t.Fatalf("third (tripping) call: expected no annotation, got %v", out)
+	if res["note"] != "this call gave the same result 2 times in a row" {
+		t.Fatalf("note = %v", res["note"])
+	}
+	if noteRepeatCall(tracker, "run_command", nil, fresh(), nil, 3) {
+		t.Fatal("third (tripping) call: unexpected annotation")
 	}
 	if !tracker.RepeatTripped {
 		t.Fatal("expected RepeatTripped after 3 identical calls with limit 3")
@@ -30,19 +34,34 @@ func TestNoteRepeatCall_NoteAtThreshold(t *testing.T) {
 	tracker := &TurnUsageTracker{}
 	res := map[string]any{"result": "done"}
 	// Limit 4: note threshold is 2.
-	if out := noteRepeatCall(tracker, "t", nil, res, nil, 4); out != nil {
-		t.Fatalf("first call: unexpected annotation %v", out)
+	if noteRepeatCall(tracker, "t", nil, res, nil, 4) {
+		t.Fatal("first call: unexpected annotation")
 	}
-	out := noteRepeatCall(tracker, "t", nil, res, nil, 4)
-	if out == nil || out["note"] != "this call gave the same result 2 times in a row" {
-		t.Fatalf("second call: expected the neutral note, got %v", out)
+	if !noteRepeatCall(tracker, "t", nil, res, nil, 4) {
+		t.Fatal("second call: expected the neutral note")
 	}
-	if out["result"] != "done" {
-		t.Fatalf("annotation dropped the original result: %v", out)
+	if res["note"] != "this call gave the same result 2 times in a row" {
+		t.Fatalf("note = %v", res["note"])
+	}
+	if res["result"] != "done" {
+		t.Fatalf("annotation dropped the original result: %v", res)
 	}
 	// No second note at 3.
-	if out := noteRepeatCall(tracker, "t", nil, res, nil, 4); out != nil {
-		t.Fatalf("third call: unexpected second note %v", out)
+	if noteRepeatCall(tracker, "t", nil, res, nil, 4) {
+		t.Fatal("third call: unexpected second note")
+	}
+}
+
+func TestNoteRepeatCall_FailingCallGetsNoNote(t *testing.T) {
+	tracker := &TurnUsageTracker{}
+	errDisk := errors.New("disk full")
+	for i := 0; i < 3; i++ {
+		if noteRepeatCall(tracker, "t", nil, nil, errDisk, 6) {
+			t.Fatal("failed call must never be annotated")
+		}
+	}
+	if tracker.RepeatCount != 3 {
+		t.Fatalf("RepeatCount = %d, want 3 (failures still count toward the streak)", tracker.RepeatCount)
 	}
 }
 
@@ -50,7 +69,6 @@ func TestNoteRepeatCall_ChangedResultResets(t *testing.T) {
 	tracker := &TurnUsageTracker{}
 	_ = noteRepeatCall(tracker, "t", nil, map[string]any{"result": "1"}, nil, 3)
 	_ = noteRepeatCall(tracker, "t", nil, map[string]any{"result": "1"}, nil, 3)
-	// Different result resets the streak (polling case).
 	_ = noteRepeatCall(tracker, "t", nil, map[string]any{"result": "2"}, nil, 3)
 	if tracker.RepeatCount != 1 {
 		t.Fatalf("RepeatCount = %d, want 1 after a changed result", tracker.RepeatCount)
@@ -85,8 +103,8 @@ func TestNoteRepeatCall_LimitZeroDisables(t *testing.T) {
 	tracker := &TurnUsageTracker{}
 	res := map[string]any{"result": "done"}
 	for i := 0; i < 10; i++ {
-		if out := noteRepeatCall(tracker, "t", nil, res, nil, 0); out != nil {
-			t.Fatalf("limit 0: unexpected annotation %v", out)
+		if noteRepeatCall(tracker, "t", nil, res, nil, 0) {
+			t.Fatal("limit 0: unexpected annotation")
 		}
 	}
 	if tracker.RepeatTripped {
@@ -109,7 +127,6 @@ func TestEffectiveRepeatCallLimit(t *testing.T) {
 	if got := effectiveRepeatCallLimit(&RuntimeConfig{RepeatCallLimit: &five}); got != 5 {
 		t.Fatalf("explicit 5: got %d, want 5", got)
 	}
-	// The tracker must start untripped on a fresh turn.
 	if _, err := (&AgentSDK{}).CancelTurn(context.Background(), nil); err == nil {
 		t.Fatal("nil request should error")
 	}

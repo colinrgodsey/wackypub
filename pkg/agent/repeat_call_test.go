@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -221,5 +222,132 @@ func TestRepeatCall_LimitZeroDisables(t *testing.T) {
 	}
 	if callCount.Load() != 6 {
 		t.Fatalf("expected 6 model calls, got %d", callCount.Load())
+	}
+}
+
+// A repeated failing call with a low limit keeps its error every time and
+// still stops the turn at the limit (the failure breaker at 10 would not
+// fire first).
+func TestRepeatCall_FailingCallKeepsErrorAndStops(t *testing.T) {
+	var bodiesMu sync.Mutex
+	var bodies []string
+	srv, callCount := repeatStubModelCapture(t, func(call int) string {
+		return toolCallResponse(fmt.Sprintf("call_%d", call), "run_command", `{"command":"fail_tool.sh","args":[]}`)
+	}, &bodiesMu, &bodies)
+	wsDir := t.TempDir()
+	agentID := "repeat-bot"
+	agentDir := filepath.Join(wsDir, agentID)
+	toolsDir := filepath.Join(agentDir, "tools")
+	if err := os.MkdirAll(toolsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(toolsDir, "fail_tool.sh"), []byte("#!/bin/sh\necho 'disk full' >&2\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "AGENTS.md"), []byte("System prompt"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteSessionTurns(agentDir, []*genai.Content{genai.NewContentFromText("go", "user")}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &RuntimeConfig{Provider: "openai", Model: "test-model", Endpoint: srv.URL, ContextWindow: 100000, RepeatCallLimit: intPtr(3)}
+	runtimeData, _ := json.Marshal(cfg)
+	if err := os.WriteFile(filepath.Join(agentDir, "runtime.json"), runtimeData, 0644); err != nil {
+		t.Fatal(err)
+	}
+	fa, err := LoadFolderAgent(wsDir, agentID, DefaultMaxToolTurns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := fa.GenerateTurn(context.Background())
+	if err != nil {
+		t.Fatalf("GenerateTurn failed: %v", err)
+	}
+	if !strings.Contains(resp, "repeated 3 times in a row") {
+		t.Fatalf("expected repeat stop reason, got %q", resp)
+	}
+	if callCount.Load() != 3 {
+		t.Fatalf("expected 3 model calls, got %d", callCount.Load())
+	}
+	// The second request must carry the tool error, not a note replacing it.
+	bodiesMu.Lock()
+	defer bodiesMu.Unlock()
+	if len(bodies) < 2 || !strings.Contains(bodies[1], "disk full") {
+		t.Fatalf("second request should carry the tool error; bodies=%v", bodies)
+	}
+	if strings.Contains(bodies[1], "times in a row") {
+		t.Fatalf("second request should not carry a repeat note over the error")
+	}
+}
+
+// repeatStubModelCapture is repeatStubModel plus request-body capture.
+func repeatStubModelCapture(t *testing.T, respond func(call int) string, bodiesMu *sync.Mutex, bodies *[]string) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var callCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodiesMu.Lock()
+		*bodies = append(*bodies, string(raw))
+		bodiesMu.Unlock()
+		c := int(callCount.Add(1))
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, respond(c))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &callCount
+}
+
+// The noted call is still reported through the tool-event sink: annotating
+// in place must not stop later callbacks from running.
+func TestRepeatCall_SinkSeesEveryCallFinish(t *testing.T) {
+	sink := NewToolEventSink()
+	wsDir := t.TempDir()
+	agentID := "repeat-bot"
+	agentDir := filepath.Join(wsDir, agentID)
+	toolsDir := filepath.Join(agentDir, "tools")
+	if err := os.MkdirAll(toolsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(toolsDir, "test_tool.sh"), []byte("#!/bin/sh\necho 'done'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "AGENTS.md"), []byte("System prompt"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteSessionTurns(agentDir, []*genai.Content{genai.NewContentFromText("go", "user")}); err != nil {
+		t.Fatal(err)
+	}
+	srv, _ := repeatStubModel(t, func(call int) string {
+		if call > 5 {
+			return textResponse("finished normally")
+		}
+		return toolCallResponse(fmt.Sprintf("call_%d", call), "run_command", `{"command":"test_tool.sh","args":[]}`)
+	})
+	cfg := &RuntimeConfig{Provider: "openai", Model: "test-model", Endpoint: srv.URL, ContextWindow: 100000, RepeatCallLimit: intPtr(10)}
+	runtimeData, _ := json.Marshal(cfg)
+	if err := os.WriteFile(filepath.Join(agentDir, "runtime.json"), runtimeData, 0644); err != nil {
+		t.Fatal(err)
+	}
+	fa, err := LoadFolderAgentWithHookEnvWithSink(wsDir, agentID, nil, nil, DefaultMaxToolTurns, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := fa.GenerateTurn(context.Background())
+	if err != nil {
+		t.Fatalf("GenerateTurn failed: %v", err)
+	}
+	if resp != "finished normally" {
+		t.Fatalf("expected normal finish, got %q", resp)
+	}
+	// 5 calls, each announced then completed. The noted call (5th, note at
+	// threshold 5) must appear as completed, not hang as running.
+	completed := 0
+	for _, ev := range sink.Drain() {
+		if ev.Status == string(ToolEventStatusCompleted) {
+			completed++
+		}
+	}
+	if completed != 5 {
+		t.Fatalf("expected 5 completed tool events (noted call included), got %d", completed)
 	}
 }
