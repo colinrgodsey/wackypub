@@ -85,12 +85,9 @@ func TestTailMaxSeq_CorruptFinalLine_ScansLog(t *testing.T) {
 // testScannerOverflowLine is the smallest line that exceeds MaxSessionLineBytes, the
 // bufio.Scanner max-token cap on every session.jsonl reader. Tests that need the
 // scanner-error path must write at least this much.
-const testScannerOverflowLine = MaxSessionLineBytes + 1024*1024
 
 // testOverBoundLine is the smallest text size whose marshaled turn line exceeds
 // tailMaxSeek, for the seq back-seek over-bound tests.
-const testOverBoundLine = MaxPersistTurnBytes + 512*1024
-
 // TestSeqTailWorker is invoked as a subprocess by TestNextSeq_AfterLargeFinalLine_CrossProcess:
 // a fresh process has an empty seqAllocBump, so the allocation must come entirely from the
 // tail inference.

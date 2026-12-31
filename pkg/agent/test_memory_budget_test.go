@@ -28,17 +28,17 @@ var fixtureShapes = []struct {
 }{
 	{
 		why:    "a multi-megabyte byte slice literal",
-		re:     regexp.MustCompile("make\\(\\[\\]byte, *([0-9]+) *\\* *1024 *\\* *1024"),
+		re:     regexp.MustCompile(`make\(\[\]byte, *([0-9]+) *\* *1024 *\* *1024`),
 		sizeMi: func(m []string) int { n, _ := strconv.Atoi(m[1]); return n },
 	},
 	{
 		why:    "a slice sized from the persist cap, which is 64MiB",
-		re:     regexp.MustCompile("make\\(\\[\\]byte, *MaxPersistTurnBytes"),
+		re:     regexp.MustCompile(`make\(\[\]byte, *MaxPersistTurnBytes`),
 		sizeMi: func([]string) int { return 64 },
 	},
 	{
 		why: "a raster whose area is the allocation (4 bytes per pixel, and the pipeline decodes and re-encodes it)",
-		re:  regexp.MustCompile("image\\.NewRGBA\\(image\\.Rect\\(0, 0, ([0-9]+), *([0-9]+)\\)\\)"),
+		re:  regexp.MustCompile(`image\.NewRGBA\(image\.Rect\(0, 0, ([0-9]+), *([0-9]+)\)\)`),
 		sizeMi: func(m []string) int {
 			w, _ := strconv.Atoi(m[1])
 			h, _ := strconv.Atoi(m[2])
@@ -47,7 +47,7 @@ var fixtureShapes = []struct {
 	},
 	{
 		why:    "a rendered noise fixture, whose cost scales with pixel count",
-		re:     regexp.MustCompile("encodeNoiseJPEG\\(t, *([0-9]+)\\)"),
+		re:     regexp.MustCompile(`encodeNoiseJPEG\(t, *([0-9]+)\)`),
 		sizeMi: func(m []string) int { n, _ := strconv.Atoi(m[1]); return n * n * 4 / (1024 * 1024) },
 	},
 }

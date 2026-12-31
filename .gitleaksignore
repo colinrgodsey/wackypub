@@ -1,0 +1,10 @@
+# False positives: secret-shaped fixture values in redaction tests (tool_events_test.go, secretcure_test.go, workspace_test.go).
+# Fingerprints are commit-scoped; editing these lines re-flags them. No real secrets.
+28c79e38f9a4eacf930d2be52f6f19992bab6b26:pkg/agent/tool_events_test.go:generic-api-key:18
+0796fe0364cfd4fb0bb527a4d8b87128097e06a6:pkg/agent/tool_events_test.go:generic-api-key:18
+28c79e38f9a4eacf930d2be52f6f19992bab6b26:pkg/agent/secretcure_test.go:generic-api-key:34
+28c79e38f9a4eacf930d2be52f6f19992bab6b26:pkg/agent/secretcure_test.go:generic-api-key:40
+df43a5e9905e46a89b92b8654a0869378a75d74e:pkg/agent/secretcure_test.go:generic-api-key:34
+df43a5e9905e46a89b92b8654a0869378a75d74e:pkg/agent/secretcure_test.go:generic-api-key:40
+bfdb833ad2ab6972554bebcb747224b87252ae6d:pkg/agent/workspace_test.go:generic-api-key:363
+1a05617e407bdd948c48167336d370eb8f14ce59:pkg/agent/workspace_test.go:generic-api-key:363

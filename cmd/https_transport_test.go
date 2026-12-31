@@ -196,15 +196,6 @@ func serverIdleCutter(t *testing.T, addr string, idle time.Duration) string {
 	return ls.Addr().String()
 }
 
-func quietStub(t *testing.T) *httptest.Server {
-	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(1500 * time.Millisecond)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"stub-reply"},"finish_reason":"stop"}]}`))
-	}))
-}
-
 // quietRPC is an in-process RPC face: real startRPCHeartbeat, a 1.5 s quiet model, then
 // one message frame and an OK status, heartbeat stopped first exactly as tcp-serve does.
 func quietRPC(w http.ResponseWriter, r *http.Request, meth string, body []byte, hops string, token string) {
@@ -293,6 +284,9 @@ func TestHTTPSRPCHTTP2Front(t *testing.T) {
 func TestHTTPSRPCHeadersAndNoTokenInStderr(t *testing.T) {
 	addr, _ := startRPCServe(t, "tok")
 	req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/v1/rpc/wackypub.agent.v1.AgentService/ListAgents", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	req.Header.Set("Authorization", "Bearer tok")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

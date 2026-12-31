@@ -255,7 +255,7 @@ func (s *AgentSDK) AddMedia(ctx context.Context, req *agentv1.AddMediaRequest) (
 		// the caller gets a delivered-confirmation for content that is not in the
 		// session. The banner version of the turn is in the file; the caller gets
 		// the failure it needs to retry with a smaller image.
-		return nil, fmt.Errorf("image attachment for agent %q was dropped at persist: the marshaled turn exceeded the %d-byte persist cap (image was %d bytes after normalization). Re-attach a smaller image.", agentID, MaxPersistTurnBytes, len(jpegBytes))
+		return nil, fmt.Errorf("image attachment for agent %q was dropped at persist: the marshaled turn exceeded the %d-byte persist cap (image was %d bytes after normalization). Re-attach a smaller image", agentID, MaxPersistTurnBytes, len(jpegBytes))
 	}
 	logPersistReport(agentID, "user (media)", report)
 

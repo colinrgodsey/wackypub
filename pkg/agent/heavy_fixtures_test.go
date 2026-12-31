@@ -63,6 +63,15 @@ import (
 	"net/http/httptest"
 )
 
+// testScannerOverflowLine is the smallest line that exceeds MaxSessionLineBytes, the
+// bufio.Scanner max-token cap on every session.jsonl reader. Tests that need the
+// scanner-error path must write at least this much.
+const testScannerOverflowLine = MaxSessionLineBytes + 1024*1024
+
+// testOverBoundLine is the smallest text size whose marshaled turn line exceeds
+// tailMaxSeek, for the seq back-seek over-bound tests.
+const testOverBoundLine = MaxPersistTurnBytes + 512*1024
+
 // TestPersistTurn_40MiBImageRoundTrip is the acceptance case for the cap raise: a
 // 40MiB queued image survives persist -> read byte-identical, and seq recovery
 // still works with a 53MiB final line in the log.

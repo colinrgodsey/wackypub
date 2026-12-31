@@ -1,5 +1,5 @@
 # Stage 1: Build binaries
-FROM golang:1.25.7 AS builder
+FROM golang:1.26.12 AS builder
 
 # wackyacp (github.com/colinrgodsey/wackyacp) is a separate repo, not a submodule of
 # this one - pin to a specific commit SHA, not a branch, so a rebuild months from now
@@ -8,7 +8,7 @@ FROM golang:1.25.7 AS builder
 # To bump: pick a new commit SHA from https://github.com/colinrgodsey/wackyacp/commits/main,
 # pass it at build time (docker build --build-arg WACKYACP_REF=<new-sha> ...), or update
 # the default below and commit that change deliberately.
-ARG WACKYACP_REF=89ca0f3b78ffb3cf7a175e86e33927a96d0446ec
+ARG WACKYACP_REF=2faf547b7d94b23f12fccfd43d520a280eb72367
 
 WORKDIR /build
 
@@ -27,7 +27,7 @@ RUN git clone --quiet https://github.com/colinrgodsey/wackyacp.git /tmp/wackyacp
     && rm -rf /tmp/wackyacp-src
 
 # Stage 2: Final Runtime Image
-FROM ubuntu:25.10
+FROM ubuntu:26.04
 
 # Install runtime utilities & build tooling
 RUN apt-get update && apt-get install -y \
@@ -41,7 +41,13 @@ RUN apt-get update && apt-get install -y \
     bash \
     sudo \
     tini \
+    && apt-get upgrade -y libc6 libc-bin libc-gconv-modules-extra login.defs passwd \
     && rm -rf /var/lib/apt/lists/*
+
+# Drop pebble, the Canonical snapd helper bundled in the base image, and its
+# data: nothing in the suite uses it, and its Go 1.27.3 stdlib carries
+# findings the suite cannot fix.
+RUN rm -f /usr/bin/pebble && rm -rf /var/lib/pebble
 
 # Install WackyPub suite binaries
 COPY --from=builder /build/bin/* /usr/local/bin/
