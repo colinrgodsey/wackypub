@@ -818,6 +818,10 @@ func (fa *FolderAgent) persistLastUsage() {
 	if prompt == 0 && candidates == 0 && total == 0 {
 		return
 	}
+	model := ""
+	if fa.RuntimeConfig != nil {
+		model = fa.RuntimeConfig.Model
+	}
 	// D93: a silent failure here makes the next process fall back to
 	// EstimateTokens, which runs 26-39% low.
 	if err := WriteLastUsage(fa.AgentDir, &LastUsageRecord{
@@ -825,6 +829,7 @@ func (fa *FolderAgent) persistLastUsage() {
 		CandidatesTokens: candidates,
 		TotalTokens:      total,
 		Timestamp:        time.Now(),
+		Model:            model,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: failed to persist usage record for agent %s (compaction estimate will fall back to token estimation): %v\n", fa.AgentID, err)
 	}
@@ -894,7 +899,7 @@ func (fa *FolderAgent) measuredUsageBeforeTurn() int64 {
 		}
 		return int64(prompt)
 	}
-	if rec, err := ReadLastUsage(fa.AgentDir); err == nil && rec != nil && !rec.Compacted {
+	if rec, err := ReadLastUsage(fa.AgentDir); err == nil && rec != nil && !rec.Compacted && !rec.Estimated {
 		if rec.TotalTokens > 0 {
 			return int64(rec.TotalTokens)
 		}
