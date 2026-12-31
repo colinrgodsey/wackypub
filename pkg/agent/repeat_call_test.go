@@ -356,15 +356,15 @@ func TestRepeatCall_SinkSeesEveryCallFinish(t *testing.T) {
 	}
 	if completed != 5 {
 		t.Fatalf("expected 5 completed tool events (noted call included), got %d", completed)
-		// Wire-level: the 6th request (after the noted 5th call, limit 10 so the
-		// threshold is 5) carries the in-place note through to the model.
-		sinkBodiesMu.Lock()
-		defer sinkBodiesMu.Unlock()
-		if len(sinkBodies) != 6 {
-			t.Fatalf("expected 6 captured requests, got %d", len(sinkBodies))
-		}
-		if !strings.Contains(sinkBodies[5], "this call gave the same result 5 times in a row") {
-			t.Fatal("6th request should carry the in-place repeat note")
-		}
+	}
+	// Wire-level: the 6th request (after the noted 5th call, limit 10 so the
+	// threshold is 5) carries the in-place note through to the model.
+	sinkBodiesMu.Lock()
+	defer sinkBodiesMu.Unlock()
+	if len(sinkBodies) != 6 {
+		t.Fatalf("expected 6 captured requests, got %d", len(sinkBodies))
+	}
+	if !strings.Contains(sinkBodies[5], "this call gave the same result 5 times in a row") {
+		t.Fatal("6th request should carry the in-place repeat note")
 	}
 }
