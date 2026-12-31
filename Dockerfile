@@ -41,7 +41,13 @@ RUN apt-get update && apt-get install -y \
     bash \
     sudo \
     tini \
+    && apt-get upgrade -y libc6 libc-bin libc-gconv-modules-extra login.defs passwd \
     && rm -rf /var/lib/apt/lists/*
+
+# Drop pebble, the Canonical snapd helper bundled in the base image, and its
+# data: nothing in the suite uses it, and its Go 1.27.3 stdlib carries
+# findings the suite cannot fix.
+RUN rm -f /usr/bin/pebble && rm -rf /var/lib/pebble
 
 # Install WackyPub suite binaries
 COPY --from=builder /build/bin/* /usr/local/bin/
