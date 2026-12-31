@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -62,7 +63,7 @@ func TestCheckAgentIDRefusesPaths(t *testing.T) {
 
 func TestBridgeHopGuardCapsRecursion(t *testing.T) {
 	t.Setenv("WACKYPUB_BRIDGE_HOPS", "8")
-	_, cleanup, err := dialBridgeConn(nil, t.TempDir(), "bob", RemoteRoute{Command: "true"})
+	_, cleanup, err := dialBridgeConn(context.TODO(), t.TempDir(), "bob", RemoteRoute{Command: "true"})
 	if cleanup != nil {
 		t.Cleanup(func() { _ = cleanup() })
 	}
@@ -70,7 +71,7 @@ func TestBridgeHopGuardCapsRecursion(t *testing.T) {
 		t.Fatal("hop limit must fail fast")
 	}
 	t.Setenv("WACKYPUB_BRIDGE_HOPS", "7")
-	_, _, err = dialBridgeConn(nil, t.TempDir(), "bob", RemoteRoute{Command: "true"})
+	_, _, err = dialBridgeConn(context.TODO(), t.TempDir(), "bob", RemoteRoute{Command: "true"})
 	if err != nil && err.Error() != "" && contains(err.Error(), "hop limit") {
 		t.Fatalf("7 hops must still spawn: %v", err)
 	}
@@ -113,7 +114,7 @@ func TestSpawnedChildPollsForIncrementedHops(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("WACKYPUB_BRIDGE_HOPS", "2")
-	_, cleanup, _ := dialBridgeConn(nil, t.TempDir(), "bob", RemoteRoute{Command: script})
+	_, cleanup, _ := dialBridgeConn(context.TODO(), t.TempDir(), "bob", RemoteRoute{Command: script})
 	if cleanup != nil {
 		t.Cleanup(func() { _ = cleanup() })
 	}
@@ -146,7 +147,7 @@ func TestSelfBridgeChild(t *testing.T) {
 			_ = f.Close()
 		}
 	}
-	_, cleanup, err := dialBridgeConn(nil, pkgDir(t), "bob", RemoteRoute{Command: selfExe(t), Args: []string{"-test.run=TestSelfBridgeChild"}})
+	_, cleanup, err := dialBridgeConn(context.TODO(), pkgDir(t), "bob", RemoteRoute{Command: selfExe(t), Args: []string{"-test.run=TestSelfBridgeChild"}})
 	if cleanup != nil {
 		t.Cleanup(func() { _ = cleanup() })
 	}
@@ -160,7 +161,7 @@ func TestNestedSpawnHaltsAtMaxHops(t *testing.T) {
 	t.Setenv("WACKYPUB_SELF_BRIDGE", "1")
 	t.Setenv("WACKYPUB_SELF_LOG", log)
 	t.Setenv("WACKYPUB_PKG_DIR", pkgDir(t))
-	_, cleanup, err := dialBridgeConn(nil, pkgDir(t), "bob", RemoteRoute{Command: selfExe(t), Args: []string{"-test.run=TestSelfBridgeChild"}})
+	_, cleanup, err := dialBridgeConn(context.TODO(), pkgDir(t), "bob", RemoteRoute{Command: selfExe(t), Args: []string{"-test.run=TestSelfBridgeChild"}})
 	if cleanup != nil {
 		t.Cleanup(func() { _ = cleanup() })
 	}

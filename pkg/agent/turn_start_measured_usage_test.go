@@ -67,7 +67,7 @@ func setupMeasuredUsageWorld(t *testing.T, usage *LastUsageRecord, trackerTotal 
 			"usage":   map[string]any{"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40},
 		})
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, string(body))
+		_, _ = w.Write(body)
 	}))
 
 	runtimeData, _ := json.Marshal(&RuntimeConfig{Provider: "openai", Model: "test-model", Endpoint: srv.URL, ContextWindow: 100})
@@ -232,7 +232,7 @@ func TestTwoTurnsPostTurnCompactionDoesNotDoubleCompact(t *testing.T) {
 			"usage":   map[string]any{"prompt_tokens": 85, "completion_tokens": 5, "total_tokens": 90},
 		})
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, string(body))
+		_, _ = w.Write(body)
 	}))
 	defer srv.Close()
 
@@ -336,19 +336,19 @@ func TestEarlyStopCompactionCancelledLeavesMeasurementOnDisk(t *testing.T) {
 				"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "- Early stop summary."}, "finish_reason": "stop"}},
 				"usage":   map[string]any{"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40},
 			})
-			io.WriteString(w, string(body))
+			_, _ = w.Write(body)
 		case 3:
 			body, _ := json.Marshal(map[string]any{
 				"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "- Fresh summary after kill."}, "finish_reason": "stop"}},
 				"usage":   map[string]any{"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40},
 			})
-			io.WriteString(w, string(body))
+			_, _ = w.Write(body)
 		default:
 			body, _ := json.Marshal(map[string]any{
 				"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "Answer after the cancelled compaction."}, "finish_reason": "stop"}},
 				"usage":   map[string]any{"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40},
 			})
-			io.WriteString(w, string(body))
+			_, _ = w.Write(body)
 		}
 	}))
 	defer srv.Close()
@@ -463,19 +463,19 @@ func TestTurnCancelledBetweenCallsLeavesMeasurementOnDisk(t *testing.T) {
 				"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "should not be reached"}, "finish_reason": "stop"}},
 				"usage":   map[string]any{"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40},
 			})
-			io.WriteString(w, string(body))
+			_, _ = w.Write(body)
 		case 3:
 			body, _ := json.Marshal(map[string]any{
 				"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "- Fresh summary after cancel."}, "finish_reason": "stop"}},
 				"usage":   map[string]any{"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40},
 			})
-			io.WriteString(w, string(body))
+			_, _ = w.Write(body)
 		default:
 			body, _ := json.Marshal(map[string]any{
 				"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "Answer after cancel."}, "finish_reason": "stop"}},
 				"usage":   map[string]any{"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40},
 			})
-			io.WriteString(w, string(body))
+			_, _ = w.Write(body)
 		}
 	}))
 	defer srv.Close()

@@ -213,7 +213,7 @@ func dialBridge(remote, token, caFile, pin, certFile, keyFile string, useTLS boo
 // bridgeDialOptions are the options every bridge connection needs, whatever its transport.
 func bridgeDialOptions(token string) []grpc.DialOption {
 	opts := []grpc.DialOption{
-		grpc.WithCodec(bytesCodec{}),
+		grpc.WithDefaultCallOptions(grpc.ForceCodec(bytesCodec{})),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(adkAgent.MaxGrpcMessageBytes), grpc.MaxCallSendMsgSize(adkAgent.MaxGrpcMessageBytes)),
 	}
 	if token != "" {

@@ -34,10 +34,6 @@ func writeServeTokenFile(t *testing.T, token string, mode os.FileMode) string {
 // spawnServeWithTokenFile starts tcp-serve with --token-file and NO
 // WACKYPUB_SERVE_TOKEN in the child environment, then waits for readiness on
 // the gRPC port using the file token. Returns the address.
-func spawnServeWithTokenFile(t *testing.T, wsDir, tokenFile string, extraArgs ...string) string {
-	addr, _ := spawnServeWithTokenFileCmd(t, wsDir, tokenFile, extraArgs...)
-	return addr
-}
 
 func spawnServeWithTokenFileCmd(t *testing.T, wsDir, tokenFile string, extraArgs ...string) (string, *exec.Cmd) {
 	t.Helper()

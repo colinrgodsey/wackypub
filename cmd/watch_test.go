@@ -16,15 +16,21 @@ func setupTestWatchAgent(t *testing.T) (wsDir, agentID, agentDir string) {
 	watchRawFlag = false
 	watchSinceSeqFlag = 0
 	watchLastFlag = 0
+	//lint:ignore SA1012 nil context resets the command so ExecuteContext inherits its timeout context
 	RootCmd.SetContext(nil)
+	//lint:ignore SA1012 nil context resets the command so ExecuteContext inherits its timeout context
 	agentCmd.SetContext(nil)
+	//lint:ignore SA1012 nil context resets the command so ExecuteContext inherits its timeout context
 	agentWatchCmd.SetContext(nil)
 	t.Cleanup(func() {
 		watchRawFlag = false
 		watchSinceSeqFlag = 0
 		watchLastFlag = 0
+		//lint:ignore SA1012 nil context resets the command so ExecuteContext inherits its timeout context
 		RootCmd.SetContext(nil)
+		//lint:ignore SA1012 nil context resets the command so ExecuteContext inherits its timeout context
 		agentCmd.SetContext(nil)
+		//lint:ignore SA1012 nil context resets the command so ExecuteContext inherits its timeout context
 		agentWatchCmd.SetContext(nil)
 	})
 	wsDir = t.TempDir()

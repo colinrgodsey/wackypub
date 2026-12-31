@@ -127,7 +127,7 @@ func TestPNGDetectedAsImageToo(t *testing.T) {
 	if err := png.Encode(&buf, img); err != nil {
 		t.Fatal(err)
 	}
-	entry, err := CreateScratchpad(dir, string(buf.Bytes()), "test", true)
+	entry, err := CreateScratchpad(dir, buf.String(), "test", true)
 	if err != nil {
 		t.Fatal(err)
 	}

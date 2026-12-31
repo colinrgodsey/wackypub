@@ -71,7 +71,7 @@ func setupCompactionTurnLimitWorld(t *testing.T, responses []string) (*FolderAge
 			"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": content}, "finish_reason": "stop"}},
 			"usage":   map[string]any{"prompt_tokens": 90, "completion_tokens": 10, "total_tokens": 90},
 		})
-		io.WriteString(w, string(body))
+		_, _ = w.Write(body)
 	}))
 	t.Cleanup(srv.Close)
 
@@ -192,7 +192,7 @@ func TestCompactSessionRuntimePathDegenerateFirstAttemptRetries(t *testing.T) {
 			"usage":   map[string]any{"prompt_tokens": 90, "completion_tokens": 10, "total_tokens": 90},
 		})
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, string(body))
+		_, _ = w.Write(body)
 	}))
 	defer srv.Close()
 
@@ -268,13 +268,13 @@ func TestNextMessageRecoversWhenCompactionFirstReplyIsToolCall(t *testing.T) {
 				"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "- Recovery summary."}, "finish_reason": "stop"}},
 				"usage":   map[string]any{"prompt_tokens": 90, "completion_tokens": 10, "total_tokens": 90},
 			})
-			io.WriteString(w, string(body))
+			_, _ = w.Write(body)
 		default:
 			body, _ := json.Marshal(map[string]any{
 				"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "Recovered answer."}, "finish_reason": "stop"}},
 				"usage":   map[string]any{"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40},
 			})
-			io.WriteString(w, string(body))
+			_, _ = w.Write(body)
 		}
 	}))
 	defer srv.Close()

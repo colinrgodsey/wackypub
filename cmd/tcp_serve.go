@@ -652,13 +652,6 @@ func startRPCHeartbeat(w http.ResponseWriter, mu *sync.Mutex) func() {
 // wsHeartbeatEvery is the heartbeat interval on the RPC face.
 var wsHeartbeatEvery = 15 * time.Second
 
-func firstToken(tokens []ServeToken) string {
-	if len(tokens) == 0 {
-		return ""
-	}
-	return tokens[0].Value
-}
-
 // tokensHolder lets SIGHUP swap the accepted token set under the running interceptors.
 type tokensHolder struct {
 	mu sync.RWMutex
