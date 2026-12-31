@@ -585,7 +585,7 @@ printf '{"text":"intercepted-by-hook","env":{"INTERCEPTED":"true"}}\n'
 	})
 }
 
-// 11. Test the committed scaffold example examples/hooks/on-user-message/00-date
+// 11. Test the committed scaffold examples examples/hooks/on-user-message/00-date and 10-announce-check
 func TestScaffoldExample00Date(t *testing.T) {
 	agentDir := t.TempDir()
 	hookDir := filepath.Join(agentDir, "hooks", EventOnUserMessage)
@@ -610,18 +610,215 @@ func TestScaffoldExample00Date(t *testing.T) {
 		t.Fatalf("RunHookChain failed with scaffold: %v", err)
 	}
 
-	// Scaffold prepends a datetime preamble to the message text (per Colin: no env var).
+	// Scaffold prepends a single bracketed datetime line followed by exactly one newline.
 	scaffoldText := res.Text
-	prefix := "[Current datetime: "
-	if !strings.HasPrefix(scaffoldText, prefix) {
-		t.Errorf("expected text to start with %q preamble, got %q", prefix, scaffoldText)
+	lines := strings.Split(scaffoldText, "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected exactly 2 lines (single newline separator), got %d: %q", len(lines), scaffoldText)
 	}
-	if !strings.HasSuffix(scaffoldText, "hello") {
-		t.Errorf("expected original message text to be preserved, got %q", scaffoldText)
+	if !strings.HasPrefix(lines[0], "[Current datetime: ") || !strings.HasSuffix(lines[0], "]") {
+		t.Errorf("expected first line to be bracketed [Current datetime: ...], got %q", lines[0])
+	}
+	if lines[1] != "hello" {
+		t.Errorf("expected original message text to be preserved on line 2, got %q", lines[1])
 	}
 	if res.MutatedEnv != nil {
 		t.Errorf("scaffold should set no env vars, got: %v", res.MutatedEnv)
 	}
+}
+
+func TestScaffoldExampleOnUserMessageHooksFormatAndOrder(t *testing.T) {
+	dateData, err := os.ReadFile(filepath.Join("..", "..", "examples", "hooks", EventOnUserMessage, "00-date"))
+	if err != nil {
+		t.Fatalf("read 00-date scaffold: %v", err)
+	}
+	announceData, err := os.ReadFile(filepath.Join("..", "..", "examples", "hooks", EventOnUserMessage, "10-announce-check"))
+	if err != nil {
+		t.Fatalf("read 10-announce-check scaffold: %v", err)
+	}
+
+	installHooks := func(t *testing.T, scripts map[string][]byte) string {
+		t.Helper()
+		agentDir := t.TempDir()
+		hookDir := filepath.Join(agentDir, "hooks", EventOnUserMessage)
+		if err := os.MkdirAll(hookDir, 0755); err != nil {
+			t.Fatalf("mkdir hooks: %v", err)
+		}
+		for name, content := range scripts {
+			if err := os.WriteFile(filepath.Join(hookDir, name), content, 0755); err != nil {
+				t.Fatalf("write hook %s: %v", name, err)
+			}
+		}
+		return agentDir
+	}
+
+	a2a := `{"caller_id":"peer","call_chain":["peer"],"trace_id":"tr-1"}`
+
+	t.Run("announce alone uses single newline", func(t *testing.T) {
+		t.Setenv(Agent2AgentEnvVar, a2a)
+		agentDir := installHooks(t, map[string][]byte{"10-announce-check": announceData})
+		res, err := RunHookChain(context.Background(), agentDir, EventOnUserMessage, "hello\nworld")
+		if err != nil {
+			t.Fatalf("RunHookChain: %v", err)
+		}
+		want := "[Message from agent: peer]\nhello\nworld"
+		if res.Text != want {
+			t.Errorf("got %q, want %q", res.Text, want)
+		}
+	})
+
+	t.Run("human turn passes through announce unchanged", func(t *testing.T) {
+		t.Setenv(Agent2AgentEnvVar, "")
+		agentDir := installHooks(t, map[string][]byte{"10-announce-check": announceData})
+		res, err := RunHookChain(context.Background(), agentDir, EventOnUserMessage, "hello\n")
+		if err != nil {
+			t.Fatalf("RunHookChain: %v", err)
+		}
+		if res.Text != "hello\n" {
+			t.Errorf("got %q, want %q", res.Text, "hello\n")
+		}
+	})
+
+	t.Run("date then announce produces bracketed lines with single newlines", func(t *testing.T) {
+		t.Setenv(Agent2AgentEnvVar, a2a)
+		agentDir := installHooks(t, map[string][]byte{
+			"00-date":           dateData,
+			"10-announce-check": announceData,
+		})
+		res, err := RunHookChain(context.Background(), agentDir, EventOnUserMessage, "---\nbody line")
+		if err != nil {
+			t.Fatalf("RunHookChain: %v", err)
+		}
+		lines := strings.Split(res.Text, "\n")
+		if len(lines) != 4 {
+			t.Fatalf("expected 4 lines, got %d: %q", len(lines), res.Text)
+		}
+		if lines[0] != "[Message from agent: peer]" {
+			t.Errorf("line 0 = %q, want [Message from agent: peer]", lines[0])
+		}
+		if !strings.HasPrefix(lines[1], "[Current datetime: ") || !strings.HasSuffix(lines[1], "]") {
+			t.Errorf("line 1 = %q, want [Current datetime: ...]", lines[1])
+		}
+		if lines[2] != "---" || lines[3] != "body line" {
+			t.Errorf("body lines = %q, want [\"---\", \"body line\"]", lines[2:])
+		}
+	})
+
+	t.Run("announce then date produces bracketed lines with single newlines", func(t *testing.T) {
+		t.Setenv(Agent2AgentEnvVar, a2a)
+		agentDir := installHooks(t, map[string][]byte{
+			"00-announce-check": announceData,
+			"10-date":           dateData,
+		})
+		res, err := RunHookChain(context.Background(), agentDir, EventOnUserMessage, "hello")
+		if err != nil {
+			t.Fatalf("RunHookChain: %v", err)
+		}
+		lines := strings.Split(res.Text, "\n")
+		if len(lines) != 3 {
+			t.Fatalf("expected 3 lines, got %d: %q", len(lines), res.Text)
+		}
+		if !strings.HasPrefix(lines[0], "[Current datetime: ") || !strings.HasSuffix(lines[0], "]") {
+			t.Errorf("line 0 = %q, want [Current datetime: ...]", lines[0])
+		}
+		if lines[1] != "[Message from agent: peer]" {
+			t.Errorf("line 1 = %q, want [Message from agent: peer]", lines[1])
+		}
+		if lines[2] != "hello" {
+			t.Errorf("line 2 = %q, want hello", lines[2])
+		}
+	})
+
+	t.Run("announce does not double-stamp at line 1", func(t *testing.T) {
+		t.Setenv(Agent2AgentEnvVar, a2a)
+		agentDir := installHooks(t, map[string][]byte{"10-announce-check": announceData})
+		in := "[Message from agent: peer]\nhello"
+		res, err := RunHookChain(context.Background(), agentDir, EventOnUserMessage, in)
+		if err != nil {
+			t.Fatalf("RunHookChain: %v", err)
+		}
+		if res.Text != in {
+			t.Errorf("got %q, want %q", res.Text, in)
+		}
+	})
+
+	t.Run("announce does not double-stamp under another hook line", func(t *testing.T) {
+		t.Setenv(Agent2AgentEnvVar, a2a)
+		agentDir := installHooks(t, map[string][]byte{
+			"00-date":           dateData,
+			"10-announce-check": announceData,
+		})
+		// Already announced by sender: 00-date puts its line on top, then 10-announce-check runs.
+		res, err := RunHookChain(context.Background(), agentDir, EventOnUserMessage, "[Message from agent: peer]\nhello")
+		if err != nil {
+			t.Fatalf("RunHookChain: %v", err)
+		}
+		lines := strings.Split(res.Text, "\n")
+		if len(lines) != 3 {
+			t.Fatalf("expected 3 lines (no double-stamp), got %d: %q", len(lines), res.Text)
+		}
+		if !strings.HasPrefix(lines[0], "[Current datetime: ") || !strings.HasSuffix(lines[0], "]") {
+			t.Errorf("line 0 = %q, want [Current datetime: ...]", lines[0])
+		}
+		if lines[1] != "[Message from agent: peer]" {
+			t.Errorf("line 1 = %q, want [Message from agent: peer]", lines[1])
+		}
+		if lines[2] != "hello" {
+			t.Errorf("line 2 = %q, want hello", lines[2])
+		}
+		if strings.Count(res.Text, "[Message from agent: ") != 1 {
+			t.Errorf("expected exactly 1 announce stamp, got %q", res.Text)
+		}
+	})
+
+	t.Run("three stacked hook lines before --- stay three lines with no blank lines", func(t *testing.T) {
+		t.Setenv(Agent2AgentEnvVar, a2a)
+		customHook := []byte("#!/bin/sh\nTEXT=$(cat)\nprintf '{\"text\":\"[Notice: 2 items]\\\\n%s\"}\\n' \"$(printf '%s' \"$TEXT\" | awk 'BEGIN{ORS=\"\"} {gsub(/\\\\/,\"\\\\\\\\\"); gsub(/\"/,\"\\\\\\\"\"); if(NR>1) printf \"\\\\n\"; printf \"%s\", $0}')\"\n")
+		agentDir := installHooks(t, map[string][]byte{
+			"00-date":           dateData,
+			"10-announce-check": announceData,
+			"20-custom":         customHook,
+		})
+		res, err := RunHookChain(context.Background(), agentDir, EventOnUserMessage, "---\nfirst line")
+		if err != nil {
+			t.Fatalf("RunHookChain: %v", err)
+		}
+		lines := strings.Split(res.Text, "\n")
+		if len(lines) != 5 {
+			t.Fatalf("expected 5 lines, got %d: %q", len(lines), res.Text)
+		}
+		if lines[0] != "[Notice: 2 items]" || lines[1] != "[Message from agent: peer]" ||
+			!strings.HasPrefix(lines[2], "[Current datetime: ") || !strings.HasSuffix(lines[2], "]") ||
+			lines[3] != "---" || lines[4] != "first line" {
+			t.Errorf("unexpected lines: %q", lines)
+		}
+	})
+
+	t.Run("announce still stamps when body mentions the prefix after normal text", func(t *testing.T) {
+		t.Setenv(Agent2AgentEnvVar, a2a)
+		agentDir := installHooks(t, map[string][]byte{
+			"00-date":           dateData,
+			"10-announce-check": announceData,
+		})
+		body := "Check this example:\n[Message from agent: other]"
+		res, err := RunHookChain(context.Background(), agentDir, EventOnUserMessage, body)
+		if err != nil {
+			t.Fatalf("RunHookChain: %v", err)
+		}
+		lines := strings.Split(res.Text, "\n")
+		if len(lines) != 4 {
+			t.Fatalf("expected 4 lines, got %d: %q", len(lines), res.Text)
+		}
+		if lines[0] != "[Message from agent: peer]" {
+			t.Errorf("line 0 = %q, want [Message from agent: peer]", lines[0])
+		}
+		if !strings.HasPrefix(lines[1], "[Current datetime: ") || !strings.HasSuffix(lines[1], "]") {
+			t.Errorf("line 1 = %q, want [Current datetime: ...]", lines[1])
+		}
+		if strings.Join(lines[2:], "\n") != body {
+			t.Errorf("body = %q, want %q", strings.Join(lines[2:], "\n"), body)
+		}
+	})
 }
 
 // 12. Test failing hook warning surfaced via AddUserTurn result surface (human and A2A)

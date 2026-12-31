@@ -279,7 +279,7 @@ cp "$REPO/examples/hooks/on-user-message/00-date" "$WS/assistant/hooks/on-user-m
 chmod +x "$WS/assistant/hooks/on-user-message/00-date"
 ```
 
-This prepends `[Current datetime: ...]` to every inbound message - see
+This prepends `[Current datetime: ...]` followed by a single newline to every inbound message - see
 `docs/agents.md` §6 (Hooks) for how hook discovery works if you want to adjust it.
 
 ## 11. Verify
