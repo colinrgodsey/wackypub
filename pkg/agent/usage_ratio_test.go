@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
@@ -16,13 +17,14 @@ func TestContextUsedForAgentUsesValidMeasuredRatio(t *testing.T) {
 	dir := t.TempDir()
 	turns := []*genai.Content{genai.NewContentFromText(strings.Repeat("x", 160), "user")}
 	estimated := EstimateTokens(turns, false)
-	measured := int32(math.Round(float64(estimated) * 2.7))
-	rec := &LastUsageRecord{TotalTokens: measured, Timestamp: time.Now(), Model: "model-a", Ratio: 2.7, RatioModel: "model-a", RatioEstimateTokens: int32(estimated), RatioMeasuredTokens: measured}
+	fullEstimated := estimated + fixedPromptTokensForAgent(dir)
+	measured := int32(math.Round(float64(fullEstimated) * 2.7))
+	rec := &LastUsageRecord{TotalTokens: measured, Timestamp: time.Now(), Model: "model-a", Ratio: 2.7, RatioModel: "model-a", RatioEstimateTokens: int32(fullEstimated), RatioMeasuredTokens: measured}
 	if err := WriteLastUsage(dir, rec); err != nil {
 		t.Fatalf("WriteLastUsage: %v", err)
 	}
 	got, source := contextUsedForAgent(0, turns, false, dir, "model-a")
-	want := int64(math.Round(float64(estimated) * 2.7))
+	want := int64(math.Round(float64(fullEstimated) * 2.7))
 	if got != want || source != UsageSourceEstimate {
 		t.Fatal("valid measured ratio was not used for the estimate")
 	}
@@ -100,7 +102,8 @@ func TestPersistLastUsageRecordsMeasuredRatio(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadSessionTurns: %v", err)
 	}
-	estimated := EstimateTokens(turns, fa.RuntimeConfig.PreserveThinking)
+	sessionEstimated := EstimateTokens(turns, fa.RuntimeConfig.PreserveThinking)
+	estimated := sessionEstimated + fixedPromptTokens(fa.AgentDir, fa.SystemPrompt, fa.Tools)
 	measured := int32(math.Round(float64(estimated) * 2.7))
 	fa.UsageTracker.LastPromptTokens = measured
 	fa.UsageTracker.LastTotalTokens = measured
@@ -144,4 +147,57 @@ func TestTurnStartMeasuredRatioCompactsInTime(t *testing.T) {
 			t.Fatalf("fixed fallback behavior changed: calls=%d", got)
 		}
 	})
+}
+
+func TestLargeFixedPromptRatioDoesNotCompactSmallSession(t *testing.T) {
+	fa, callCount, srv := setupMeasuredUsageWorld(t, nil, 0)
+	defer srv.Close()
+	wsDir := filepath.Dir(fa.AgentDir)
+	agentID := fa.AgentID
+	if err := os.WriteFile(filepath.Join(fa.AgentDir, "AGENTS.md"), []byte(strings.Repeat("p", 136000)), 0644); err != nil {
+		t.Fatalf("write large prompt: %v", err)
+	}
+	runtimeData, err := json.Marshal(&RuntimeConfig{Provider: "openai", Endpoint: srv.URL, Model: "test-model", ContextWindow: 400000})
+	if err != nil {
+		t.Fatalf("marshal runtime config: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fa.AgentDir, "runtime.json"), runtimeData, 0644); err != nil {
+		t.Fatalf("write runtime config: %v", err)
+	}
+	fa, err = LoadFolderAgent(wsDir, agentID, DefaultMaxToolTurns)
+	if err != nil {
+		t.Fatalf("LoadFolderAgent: %v", err)
+	}
+	firstTurns := []*genai.Content{genai.NewContentFromText(strings.Repeat("x", 17000), "user")}
+	if err := WriteSessionTurns(fa.AgentDir, firstTurns); err != nil {
+		t.Fatalf("WriteSessionTurns: %v", err)
+	}
+	firstSessionEstimate := EstimateTokens(firstTurns, fa.RuntimeConfig.PreserveThinking)
+	fullEstimated := firstSessionEstimate + fixedPromptTokens(fa.AgentDir, fa.SystemPrompt, fa.Tools)
+	measured := int32(fullEstimated)
+	rec := &LastUsageRecord{TotalTokens: measured, Timestamp: time.Now(), Compacted: true, Estimated: true, Model: "test-model", Ratio: 1, RatioModel: "test-model", RatioEstimateTokens: int32(fullEstimated), RatioMeasuredTokens: measured}
+	if err := WriteLastUsage(fa.AgentDir, rec); err != nil {
+		t.Fatalf("WriteLastUsage: %v", err)
+	}
+	secondTurns := append(firstTurns, genai.NewContentFromText(strings.Repeat("y", 180000), "user"))
+	if err := WriteSessionTurns(fa.AgentDir, secondTurns); err != nil {
+		t.Fatalf("WriteSessionTurns: %v", err)
+	}
+	currentSessionEstimate := EstimateTokens(secondTurns, fa.RuntimeConfig.PreserveThinking)
+	budget := int64(contextBudget(400000, 0, 20))
+	oldRatio := float64(measured) / float64(firstSessionEstimate)
+	oldWrong := int64(math.Round(float64(currentSessionEstimate) * oldRatio))
+	if oldWrong < budget {
+		t.Fatal("fixture does not reproduce the session-only early compaction")
+	}
+	used, _ := contextUsedForAgent(0, secondTurns, fa.RuntimeConfig.PreserveThinking, fa.AgentDir, "test-model")
+	if used >= budget {
+		t.Fatal("fixed prompt was amplified by the measured ratio")
+	}
+	if _, err := fa.GenerateTurn(context.Background()); err != nil {
+		t.Fatalf("GenerateTurn: %v", err)
+	}
+	if *callCount != 1 {
+		t.Fatalf("turn start compacted a small session with a large fixed prompt: calls=%d", *callCount)
+	}
 }

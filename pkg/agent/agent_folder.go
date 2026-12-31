@@ -823,10 +823,11 @@ func (fa *FolderAgent) persistLastUsage() {
 		model = fa.RuntimeConfig.Model
 		preserveThinking = fa.RuntimeConfig.PreserveThinking
 	}
-	estimated := 0
+	sessionEstimated := 0
 	if turns, err := ReadSessionTurns(fa.AgentDir); err == nil {
-		estimated = EstimateTokens(turns, preserveThinking)
+		sessionEstimated = EstimateTokens(turns, preserveThinking)
 	}
+	estimated := sessionEstimated + fixedPromptTokens(fa.AgentDir, fa.SystemPrompt, fa.Tools)
 	measured := total
 	if measured == 0 {
 		measured = prompt

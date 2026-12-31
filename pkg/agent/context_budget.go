@@ -71,16 +71,22 @@ func measuredRatioForModel(rec *LastUsageRecord, model string) float64 {
 	return rec.Ratio
 }
 
-func contextUsedWithRatio(providerTokens int64, turns []*genai.Content, preserveThinking bool, ratio float64) (int64, string) {
+func contextUsedWithEstimates(providerTokens int64, sessionEstimate, fullEstimate int, ratio float64) (int64, string) {
 	if providerTokens > 0 {
 		return providerTokens, UsageSourceProvider
 	}
-	estimated := EstimateTokens(turns, preserveThinking)
+	estimate := sessionEstimate
 	factor := EstimateCalibrationFactor
 	if validMeasuredRatio(ratio) {
+		estimate = fullEstimate
 		factor = ratio
 	}
-	return int64(math.Round(float64(estimated) * factor)), UsageSourceEstimate
+	return int64(math.Round(float64(estimate) * factor)), UsageSourceEstimate
+}
+
+func contextUsedWithRatio(providerTokens int64, turns []*genai.Content, preserveThinking bool, ratio float64) (int64, string) {
+	estimated := EstimateTokens(turns, preserveThinking)
+	return contextUsedWithEstimates(providerTokens, estimated, estimated, ratio)
 }
 
 // contextUsed returns the tokens occupying the model context plus the source of
@@ -97,7 +103,9 @@ func contextUsedForAgent(providerTokens int64, turns []*genai.Content, preserveT
 	if rec, err := ReadLastUsage(agentDir); err == nil && rec != nil {
 		ratio = measuredRatioForModel(rec, model)
 	}
-	return contextUsedWithRatio(providerTokens, turns, preserveThinking, ratio)
+	sessionEstimate := EstimateTokens(turns, preserveThinking)
+	fullEstimate := sessionEstimate + fixedPromptTokensForAgent(agentDir)
+	return contextUsedWithEstimates(providerTokens, sessionEstimate, fullEstimate, ratio)
 }
 
 func contextModel(cfg *RuntimeConfig) string {
