@@ -244,12 +244,19 @@ func createGeminiModel(ctx context.Context, modelName string, apiKey string, dot
 	}
 
 	clientCfg := geminiClientConfig(apiKey, dotEnv)
+	if clientCfg.APIKey == "" && geminiAPIKeyUnset(dotEnv) {
+		return nil, fmt.Errorf("api key is required for Google AI backend")
+	}
 	llmModel, err := gemini.NewModel(ctx, modelName, clientCfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize ADK Gemini model %q: %w", modelName, err)
 	}
 
 	return llmModel, nil
+}
+
+func geminiAPIKeyUnset(dotEnv map[string]string) bool {
+	return dotEnv["GOOGLE_API_KEY"] == dotEnvUnsetValue || dotEnv["GEMINI_API_KEY"] == dotEnvUnsetValue
 }
 
 func geminiClientConfig(apiKey string, dotEnv map[string]string) *genai.ClientConfig {
