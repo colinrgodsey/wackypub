@@ -292,3 +292,55 @@ func TestRoutingServer_NativeAgentRouting(t *testing.T) {
 
 func mustGetwd() string        { d, _ := os.Getwd(); return d }
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+// A bridged turn stream takes session.lock first, so while another
+// caller holds it (e.g. a CLI dispatch), the server caller stands in
+// the same wait line and does not reach the bridge until it frees.
+func TestRoutingServer_BridgedTurnWaitsOnSessionLock(t *testing.T) {
+	wsDir := t.TempDir()
+	shim := getShimBin(t)
+	if err := os.WriteFile(filepath.Join(wsDir, RootMarkerFile), []byte(""), 0644); err != nil {
+		t.Fatalf("root marker: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, RemoteManifestFile), []byte("bridgedagent: "+shim+" --behavior=echo\n"), 0644); err != nil {
+		t.Fatalf("write REMOTE_MANIFEST: %v", err)
+	}
+	client, cleanup := startTestRoutingClient(t, wsDir)
+	defer cleanup()
+	lock, err := AcquireSessionLockContext(context.Background(), filepath.Join(wsDir, "bridgedagent"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := client.AddAndGenerateTurnStream(ctx, &agentv1.AddAndGenerateTurnStreamRequest{
+		AgentId: "bridgedagent", UserMessage: "blocked"})
+	if err != nil {
+		t.Fatalf("AddAndGenerateTurnStream: %v", err)
+	}
+	// The shim has not been reached while session.lock is held.
+	type recvResult struct {
+		chunk *agentv1.AddAndGenerateTurnStreamResponse
+		err   error
+	}
+	recvCh := make(chan recvResult, 1)
+	go func() {
+		c, err := stream.Recv()
+		recvCh <- recvResult{c, err}
+	}()
+	select {
+	case <-recvCh:
+		t.Fatal("bridged turn reached the shim while session.lock was held")
+	case <-time.After(300 * time.Millisecond):
+	}
+	lock.Release()
+	res := <-recvCh
+	chunk, err := res.chunk, res.err
+	if err != nil {
+		t.Fatalf("stream recv after release: %v", err)
+	}
+	if chunk.GetText() != "echo: blocked" {
+		t.Errorf("expected 'echo: blocked', got %q", chunk.GetText())
+	}
+}

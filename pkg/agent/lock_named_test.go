@@ -51,6 +51,7 @@ func TestNamedLock_OrderAndPositions(t *testing.T) {
 	for i := range positions {
 		positions[i] = -1
 	}
+	var mu sync.Mutex
 	var order []int
 	var wg sync.WaitGroup
 	// Launch waiters one at a time, waiting for each ticket to appear
@@ -60,13 +61,17 @@ func TestNamedLock_OrderAndPositions(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			l, err := AcquireNamedLockContext(context.Background(), dir, "acp-session.lock", "acp-wait-tickets", func(ahead int) {
+				mu.Lock()
 				positions[idx] = ahead
+				mu.Unlock()
 			})
 			if err != nil {
 				t.Errorf("waiter %d: %v", idx, err)
 				return
 			}
+			mu.Lock()
 			order = append(order, idx)
+			mu.Unlock()
 			l.Release()
 		}(i)
 		deadline := time.Now().Add(10 * time.Second)

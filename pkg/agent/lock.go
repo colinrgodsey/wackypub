@@ -302,14 +302,6 @@ func lineBlocked(agentDir, ticketDirName, ownName string) (live int, blocked boo
 	return live, blocked
 }
 
-// AcquireSessionLockContext acquires an exclusive POSIX lock (flock) on <agent_dir>/session.lock,
-// polling with LOCK_NB so the wait is cancellable. It mirrors wackyacp's D117 pattern
-// (internal/session/session.go AcquireLock): a raw blocking flock would never wake when the
-// ctx is cancelled, and wackypub converts SIGINT/SIGTERM into ctx cancellation via
-// signal.NotifyContext - so on a contended lock a goroutine must be able to abandon the wait
-// to make graceful shutdown possible. flock auto-releases on process death, but clean
-// shutdown is broken if the wait is uninterruptible. The uncontended first attempt is still
-// immediate (first LOCK_NB succeeds without a tick).
 // AcquireNamedLockContext acquires an exclusive POSIX lock (flock) on
 // <dir>/<lockName>, standing in the ticket line kept in
 // <dir>/<ticketDirName>/ when contended. A ticket is a small file that

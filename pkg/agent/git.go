@@ -44,6 +44,7 @@ const DefaultAgentGitignoreContent = `# Default WackyPub agent gitignore rules (
 !/scratchpad/
 !/scratchpad/**
 wait-tickets/
+acp-wait-tickets/
 !/skills/
 !/skills/**
 !/tools/

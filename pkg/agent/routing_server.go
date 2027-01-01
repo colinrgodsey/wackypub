@@ -299,6 +299,20 @@ func (s *RoutingServer) dispatch(ctx context.Context, fullMethod string, stream 
 		// server shutdown (watch streams) through the dial and the forward.
 		fwdCtx, fwdCancel := context.WithCancel(stream.Context())
 		defer fwdCancel()
+		// Turn streams take session.lock first, exactly as a CLI dispatch
+		// does, so a server caller and a CLI caller stand in the same
+		// wait line and arrival order is decided there; the bridge then
+		// stands in its own acp-session.lock line behind whoever took
+		// session.lock first. CancelTurn and SubscribeSession never take
+		// it, so cancellation and watchers still work during a turn.
+		switch methodName {
+		case "AddAndGenerateTurnStream", "GenerateTurnStream":
+			lock, err := AcquireSessionLockContext(fwdCtx, targetSDK.AgentDir(agentID))
+			if err != nil {
+				return err
+			}
+			defer lock.Release()
+		}
 		conn, cleanup, err := dialBridgeConn(fwdCtx, targetSDK.WorkspaceDir, agentID, route)
 		if err != nil {
 			return err
