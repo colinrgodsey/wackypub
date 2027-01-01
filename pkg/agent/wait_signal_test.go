@@ -53,7 +53,7 @@ func waitSignalWorld(t *testing.T) (*AgentSDK, string, string, *atomic.Int32, ch
 			"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
 		})
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, string(body))
+		_, _ = w.Write(body)
 	}))
 	t.Cleanup(srv.Close)
 	if err := os.WriteFile(filepath.Join(agentDir, "runtime.json"), []byte(`{"provider":"openai","model":"m","endpoint":"`+srv.URL+`","contextWindow":100000}`), 0644); err != nil {

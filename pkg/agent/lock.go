@@ -279,10 +279,6 @@ func waitLineClear(agentDir, ownPath string) bool {
 	if err != nil {
 		return true
 	}
-	names := make([]string, 0, len(entries))
-	for _, e := range entries {
-		names = append(names, e.Name())
-	}
 	for _, e := range entries {
 		name := e.Name()
 		if name == filepath.Base(ownPath) || !strings.HasSuffix(name, ".ticket") {
