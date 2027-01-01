@@ -299,6 +299,41 @@ func (s *RoutingServer) dispatch(ctx context.Context, fullMethod string, stream 
 		// server shutdown (watch streams) through the dial and the forward.
 		fwdCtx, fwdCancel := context.WithCancel(stream.Context())
 		defer fwdCancel()
+		// Turn streams take session.lock first, exactly as a CLI dispatch
+		// does, so a server caller and a CLI caller stand in the same
+		// wait line and arrival order is decided there; only the holder
+		// ever spawns a bridge. CancelTurn and SubscribeSession never
+		// take it, so cancellation and watchers still work during a turn.
+		switch methodName {
+		case "AddAndGenerateTurnStream", "GenerateTurnStream":
+			// The server waits in session.lock before the bridge even
+			// exists, so dispatch reports the wait itself when the
+			// client opted in (native turns report from the impl).
+			reportWaiting := false
+			if ar, ok := req.(*agentv1.AddAndGenerateTurnStreamRequest); ok {
+				reportWaiting = ar.GetReportWaiting()
+			}
+			lockCtx, lockCancel := context.WithCancel(fwdCtx)
+			defer lockCancel()
+			lock, err := AcquireSessionLockContext(lockCtx, targetSDK.AgentDir(agentID), func(ahead int) {
+				if reportWaiting {
+					// Sent from inside the callback, at the moment the
+					// wait begins. A failed send stops the wait.
+					if err := stream.SendMsg(&agentv1.AddAndGenerateTurnStreamResponse{Waiting: true, Position: int32(ahead)}); err != nil {
+						lockCancel()
+					}
+				}
+			})
+			if err != nil {
+				return err
+			}
+			defer lock.Release()
+			if reportWaiting {
+				if err := stream.SendMsg(&agentv1.AddAndGenerateTurnStreamResponse{Started: true}); err != nil {
+					return err
+				}
+			}
+		}
 		conn, cleanup, err := dialBridgeConn(fwdCtx, targetSDK.WorkspaceDir, agentID, route)
 		if err != nil {
 			return err
