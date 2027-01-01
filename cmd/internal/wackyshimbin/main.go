@@ -167,6 +167,7 @@ func holdBridgeLock(path string) (func(), error) {
 func main() {
 	behavior := flag.String("behavior", "echo", "Behavior configuration for test assertions")
 	bridgeLockPath := flag.String("bridge-lock", "", "path to a lock file to hold (flock) for the duration of each turn, like wackyacp holds acp-session.lock")
+	bridgeLockAtStart := flag.Bool("bridge-lock-at-start", false, "hold the bridge lock from process start until exit, like wackyacp")
 	flag.Parse()
 
 	if *behavior == "never-starts" {
@@ -186,6 +187,16 @@ func main() {
 		}()
 	}
 
+	// --bridge-lock-at-start: hold the bridge lock from process start
+	// until exit, like wackyacp holds acp-session.lock.
+	if *bridgeLockAtStart && *bridgeLockPath != "" {
+		release, err := holdBridgeLock(*bridgeLockPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "shim: bridge lock at start: %v\n", err)
+			os.Exit(1)
+		}
+		defer release()
+	}
 	srv := grpc.NewServer()
 	agentv1.RegisterAgentServiceServer(srv, &shimImpl{behavior: *behavior, bridgeLockPath: *bridgeLockPath})
 	conn := stdio.NewConn(os.Stdin, os.Stdout)

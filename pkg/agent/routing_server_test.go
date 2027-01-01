@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -343,4 +344,164 @@ func TestRoutingServer_BridgedTurnWaitsOnSessionLock(t *testing.T) {
 	if chunk.GetText() != "echo: blocked" {
 		t.Errorf("expected 'echo: blocked', got %q", chunk.GetText())
 	}
+}
+
+// Several CLI-style and server callers wait for one bridged agent
+// whose bridge takes a second lock at process start. With session.lock
+// first everywhere, bridges are only spawned by the lock holder, so
+// nobody deadlocks and turns complete in arrival order.
+func TestRoutingServer_MixedCLIAndServerCallersInOrder(t *testing.T) {
+	wsDir := t.TempDir()
+	shim := getShimBin(t)
+	if err := os.WriteFile(filepath.Join(wsDir, RootMarkerFile), []byte(""), 0644); err != nil {
+		t.Fatalf("root marker: %v", err)
+	}
+	bridgeLock := filepath.Join(wsDir, "bridgedagent", "acp-session.lock")
+	manifest := fmt.Sprintf("bridgedagent: %s --behavior=echo --bridge-lock=%s --bridge-lock-at-start\n", shim, bridgeLock)
+	if err := os.WriteFile(filepath.Join(wsDir, RemoteManifestFile), []byte(manifest), 0644); err != nil {
+		t.Fatalf("write REMOTE_MANIFEST: %v", err)
+	}
+	client, cleanup := startTestRoutingClient(t, wsDir)
+	defer cleanup()
+	sdk := NewSDK(wsDir)
+	var mu sync.Mutex
+	var done []string
+	var wg sync.WaitGroup
+	call := func(name string, viaServer bool) {
+		defer wg.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		var stream agentv1.AgentService_AddAndGenerateTurnStreamClient
+		var err error
+		if viaServer {
+			stream, err = client.AddAndGenerateTurnStream(ctx, &agentv1.AddAndGenerateTurnStreamRequest{AgentId: "bridgedagent", UserMessage: name})
+		} else {
+			// CLI style: session.lock first, then resolve the bridge.
+			lock, lerr := AcquireSessionLockContext(ctx, filepath.Join(wsDir, "bridgedagent"))
+			if lerr != nil {
+				t.Errorf("cli %s session.lock: %v", name, lerr)
+				return
+			}
+			defer lock.Release()
+			cli, cl, rerr := ResolveAgentClient(ctx, sdk, "bridgedagent")
+			if rerr != nil {
+				t.Errorf("cli %s resolve: %v", name, rerr)
+				return
+			}
+			defer cl()
+			stream, err = cli.AddAndGenerateTurnStream(ctx, &agentv1.AddAndGenerateTurnStreamRequest{AgentId: "bridgedagent", UserMessage: name})
+		}
+		if err != nil {
+			t.Errorf("caller %s stream: %v", name, err)
+			return
+		}
+		for {
+			chunk, rerr := stream.Recv()
+			if rerr != nil {
+				break
+			}
+			if chunk.GetText() != "" {
+				mu.Lock()
+				done = append(done, chunk.GetText())
+				mu.Unlock()
+			}
+		}
+	}
+	names := []string{"cli1", "srv1", "cli2", "srv2", "cli3", "srv3"}
+	for i, name := range names {
+		wg.Add(1)
+		go call(name, i%2 == 1)
+		time.Sleep(100 * time.Millisecond)
+	}
+	wg.Wait()
+	want := []string{"echo: cli1", "echo: srv1", "echo: cli2", "echo: srv2", "echo: cli3", "echo: srv3"}
+	if fmt.Sprint(done) != fmt.Sprint(want) {
+		t.Fatalf("completion order = %v, want %v", done, want)
+	}
+}
+
+// A server message still waiting in session.lock, taken back via its
+// context, never reaches the bridge.
+func TestRoutingServer_WaitingBridgedTurnCancelledBeforeBridge(t *testing.T) {
+	wsDir := t.TempDir()
+	shim := getShimBin(t)
+	if err := os.WriteFile(filepath.Join(wsDir, RootMarkerFile), []byte(""), 0644); err != nil {
+		t.Fatalf("root marker: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, RemoteManifestFile), []byte("bridgedagent: "+shim+" --behavior=echo\n"), 0644); err != nil {
+		t.Fatalf("write REMOTE_MANIFEST: %v", err)
+	}
+	client, cleanup := startTestRoutingClient(t, wsDir)
+	defer cleanup()
+	lock, err := AcquireSessionLockContext(context.Background(), filepath.Join(wsDir, "bridgedagent"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	ctx, cancel := context.WithCancel(context.Background())
+	stream, err := client.AddAndGenerateTurnStream(ctx, &agentv1.AddAndGenerateTurnStreamRequest{
+		AgentId: "bridgedagent", UserMessage: "taken back"})
+	if err != nil {
+		t.Fatalf("AddAndGenerateTurnStream: %v", err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	cancel()
+	// The forward must error out without reaching the shim.
+	if _, err := stream.Recv(); err == nil {
+		t.Fatal("cancelled waiting turn reached the bridge")
+	}
+	lock.Release()
+	// The server still serves the agent afterwards.
+	stream2, err := client.AddAndGenerateTurnStream(context.Background(), &agentv1.AddAndGenerateTurnStreamRequest{
+		AgentId: "bridgedagent", UserMessage: "after"})
+	if err != nil {
+		t.Fatalf("post-cancel stream: %v", err)
+	}
+	chunk, err := stream2.Recv()
+	if err != nil || chunk.GetText() != "echo: after" {
+		t.Fatalf("post-cancel turn: chunk=%v err=%v", chunk, err)
+	}
+}
+
+// CancelTurn from another caller ends only the in-flight bridged turn
+// while the server holds session.lock for it; the server keeps running.
+func TestRoutingServer_CancelBridgedTurnKeepsServer(t *testing.T) {
+	wsDir := t.TempDir()
+	shim := getShimBin(t)
+	if err := os.WriteFile(filepath.Join(wsDir, RootMarkerFile), []byte(""), 0644); err != nil {
+		t.Fatalf("root marker: %v", err)
+	}
+	bridgeLock := filepath.Join(wsDir, "bridgedagent", "acp-session.lock")
+	if err := os.WriteFile(filepath.Join(wsDir, RemoteManifestFile), []byte(fmt.Sprintf("bridgedagent: %s --behavior=block-until-cancel --bridge-lock=%s\n", shim, bridgeLock)), 0644); err != nil {
+		t.Fatalf("write REMOTE_MANIFEST: %v", err)
+	}
+	client, cleanup := startTestRoutingClient(t, wsDir)
+	defer cleanup()
+	stream, err := client.AddAndGenerateTurnStream(context.Background(), &agentv1.AddAndGenerateTurnStreamRequest{
+		AgentId: "bridgedagent", UserMessage: "held"})
+	if err != nil {
+		t.Fatalf("AddAndGenerateTurnStream: %v", err)
+	}
+	// Give the turn time to reach the shim and hold.
+	time.Sleep(300 * time.Millisecond)
+	if _, err := client.CancelTurn(context.Background(), &agentv1.CancelTurnRequest{AgentId: "bridgedagent"}); err != nil {
+		t.Fatalf("CancelTurn: %v", err)
+	}
+	// The in-flight stream ends.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := stream.Recv(); err != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("cancelled turn stream did not end")
+		}
+	}
+	// The server still serves the agent.
+	stream2, err := client.AddAndGenerateTurnStream(context.Background(), &agentv1.AddAndGenerateTurnStreamRequest{
+		AgentId: "bridgedagent", UserMessage: "again"})
+	if err != nil {
+		t.Fatalf("post-cancel stream: %v", err)
+	}
+	_ = stream2
 }

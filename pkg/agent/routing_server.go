@@ -307,11 +307,31 @@ func (s *RoutingServer) dispatch(ctx context.Context, fullMethod string, stream 
 		// it, so cancellation and watchers still work during a turn.
 		switch methodName {
 		case "AddAndGenerateTurnStream", "GenerateTurnStream":
-			lock, err := AcquireSessionLockContext(fwdCtx, targetSDK.AgentDir(agentID))
+			// The server waits in session.lock before the bridge even
+			// exists, so dispatch reports the wait itself when the
+			// client opted in (native turns report from the impl).
+			reportWaiting := false
+			if ar, ok := req.(*agentv1.AddAndGenerateTurnStreamRequest); ok {
+				reportWaiting = ar.GetReportWaiting()
+			}
+			waited, ahead := false, 0
+			lock, err := AcquireSessionLockContext(fwdCtx, targetSDK.AgentDir(agentID), func(a int) {
+				waited, ahead = true, a
+			})
 			if err != nil {
 				return err
 			}
 			defer lock.Release()
+			if reportWaiting {
+				if waited {
+					if err := stream.SendMsg(&agentv1.AddAndGenerateTurnStreamResponse{Waiting: true, Position: int32(ahead)}); err != nil {
+						return err
+					}
+				}
+				if err := stream.SendMsg(&agentv1.AddAndGenerateTurnStreamResponse{Started: true}); err != nil {
+					return err
+				}
+			}
 		}
 		conn, cleanup, err := dialBridgeConn(fwdCtx, targetSDK.WorkspaceDir, agentID, route)
 		if err != nil {

@@ -11,4 +11,3 @@ WACKYPUB_ALLOWED_AGENTS
 
 # Wait-line tickets for the session lock (ephemeral, per agent folder)
 **/wait-tickets/
-**/acp-wait-tickets/

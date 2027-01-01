@@ -62,7 +62,13 @@ func newSDK(wsDir string) *adkAgent.AgentSDK {
 }
 
 // holdBridgedTurnLock takes the agent's session lock for the duration of a
-// bridged turn when the agent is routed through REMOTE_MANIFEST. The CLI holds
+// bridged turn when the agent is routed through REMOTE_MANIFEST. Callers
+// must take it BEFORE ResolveAgentClient: resolving spawns the bridge,
+// and the bridge takes its own lock at process start. If the bridge were
+// spawned first, a CLI and a server caller could each hold one lock
+// while waiting for the other - a deadlock. With session.lock first,
+// only the holder ever spawns a bridge, so bridges never compete.
+// The CLI holds
 // it for the whole stream it owns - the process that runs the turn holds the
 // agent's own session.lock with its PID, and cancel knows only that file
 // (D121). A manifest route starts a fresh bridge process per dispatch, so the
@@ -96,13 +102,9 @@ func holdBridgedTurnLock(ctx context.Context, sdk *adkAgent.AgentSDK, agentID st
 // (AgentClient.GenerateTurnStream) and returns an iterator of text chunks for the CLI loop.
 func generateTurnStreamProto(sdk *adkAgent.AgentSDK, ctx context.Context, agentID string) iter.Seq2[string, error] {
 	return func(yield func(string, error) bool) {
-		client, cleanup, err := adkAgent.ResolveAgentClient(ctx, sdk, agentID)
-		if err != nil {
-			yield("", err)
-			return
-		}
-		defer cleanup()
-
+		// session.lock first: a bridge is spawned only by the caller
+		// holding it, so two bridges never compete for the bridge's
+		// own lock (see holdBridgedTurnLock).
 		lock, err := holdBridgedTurnLock(ctx, sdk, agentID)
 		if err != nil {
 			yield("", err)
@@ -111,6 +113,13 @@ func generateTurnStreamProto(sdk *adkAgent.AgentSDK, ctx context.Context, agentI
 		if lock != nil {
 			defer lock.Release()
 		}
+
+		client, cleanup, err := adkAgent.ResolveAgentClient(ctx, sdk, agentID)
+		if err != nil {
+			yield("", err)
+			return
+		}
+		defer cleanup()
 
 		stream, err := client.GenerateTurnStream(ctx, &agentv1.GenerateTurnStreamRequest{
 			AgentId:      agentID,
@@ -138,13 +147,9 @@ func generateTurnStreamProto(sdk *adkAgent.AgentSDK, ctx context.Context, agentI
 
 func addAndGenerateTurnStreamProto(sdk *adkAgent.AgentSDK, ctx context.Context, agentID, userMsg string, onWarning func(string)) iter.Seq2[string, error] {
 	return func(yield func(string, error) bool) {
-		client, cleanup, err := adkAgent.ResolveAgentClient(ctx, sdk, agentID)
-		if err != nil {
-			yield("", err)
-			return
-		}
-		defer cleanup()
-
+		// session.lock first: a bridge is spawned only by the caller
+		// holding it, so two bridges never compete for the bridge's
+		// own lock (see holdBridgedTurnLock).
 		lock, err := holdBridgedTurnLock(ctx, sdk, agentID)
 		if err != nil {
 			yield("", err)
@@ -153,6 +158,13 @@ func addAndGenerateTurnStreamProto(sdk *adkAgent.AgentSDK, ctx context.Context, 
 		if lock != nil {
 			defer lock.Release()
 		}
+
+		client, cleanup, err := adkAgent.ResolveAgentClient(ctx, sdk, agentID)
+		if err != nil {
+			yield("", err)
+			return
+		}
+		defer cleanup()
 
 		req := &agentv1.AddAndGenerateTurnStreamRequest{
 			AgentId:      agentID,
