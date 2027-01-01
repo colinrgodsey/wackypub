@@ -301,10 +301,9 @@ func (s *RoutingServer) dispatch(ctx context.Context, fullMethod string, stream 
 		defer fwdCancel()
 		// Turn streams take session.lock first, exactly as a CLI dispatch
 		// does, so a server caller and a CLI caller stand in the same
-		// wait line and arrival order is decided there; the bridge then
-		// stands in its own acp-session.lock line behind whoever took
-		// session.lock first. CancelTurn and SubscribeSession never take
-		// it, so cancellation and watchers still work during a turn.
+		// wait line and arrival order is decided there; only the holder
+		// ever spawns a bridge. CancelTurn and SubscribeSession never
+		// take it, so cancellation and watchers still work during a turn.
 		switch methodName {
 		case "AddAndGenerateTurnStream", "GenerateTurnStream":
 			// The server waits in session.lock before the bridge even
@@ -314,20 +313,22 @@ func (s *RoutingServer) dispatch(ctx context.Context, fullMethod string, stream 
 			if ar, ok := req.(*agentv1.AddAndGenerateTurnStreamRequest); ok {
 				reportWaiting = ar.GetReportWaiting()
 			}
-			waited, ahead := false, 0
-			lock, err := AcquireSessionLockContext(fwdCtx, targetSDK.AgentDir(agentID), func(a int) {
-				waited, ahead = true, a
+			lockCtx, lockCancel := context.WithCancel(fwdCtx)
+			defer lockCancel()
+			lock, err := AcquireSessionLockContext(lockCtx, targetSDK.AgentDir(agentID), func(ahead int) {
+				if reportWaiting {
+					// Sent from inside the callback, at the moment the
+					// wait begins. A failed send stops the wait.
+					if err := stream.SendMsg(&agentv1.AddAndGenerateTurnStreamResponse{Waiting: true, Position: int32(ahead)}); err != nil {
+						lockCancel()
+					}
+				}
 			})
 			if err != nil {
 				return err
 			}
 			defer lock.Release()
 			if reportWaiting {
-				if waited {
-					if err := stream.SendMsg(&agentv1.AddAndGenerateTurnStreamResponse{Waiting: true, Position: int32(ahead)}); err != nil {
-						return err
-					}
-				}
 				if err := stream.SendMsg(&agentv1.AddAndGenerateTurnStreamResponse{Started: true}); err != nil {
 					return err
 				}

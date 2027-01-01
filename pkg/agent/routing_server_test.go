@@ -505,3 +505,68 @@ func TestRoutingServer_CancelBridgedTurnKeepsServer(t *testing.T) {
 	}
 	_ = stream2
 }
+
+// With report_waiting set, the waiting frame arrives while the caller
+// still waits for session.lock; started arrives only after release.
+func TestRoutingServer_BridgedWaitingSentBeforeLockGranted(t *testing.T) {
+	wsDir := t.TempDir()
+	shim := getShimBin(t)
+	if err := os.WriteFile(filepath.Join(wsDir, RootMarkerFile), []byte(""), 0644); err != nil {
+		t.Fatalf("root marker: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, RemoteManifestFile), []byte("bridgedagent: "+shim+" --behavior=echo\n"), 0644); err != nil {
+		t.Fatalf("write REMOTE_MANIFEST: %v", err)
+	}
+	client, cleanup := startTestRoutingClient(t, wsDir)
+	defer cleanup()
+	lock, err := AcquireSessionLockContext(context.Background(), filepath.Join(wsDir, "bridgedagent"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	stream, err := client.AddAndGenerateTurnStream(context.Background(), &agentv1.AddAndGenerateTurnStreamRequest{
+		AgentId: "bridgedagent", UserMessage: "held", ReportWaiting: true})
+	if err != nil {
+		t.Fatalf("AddAndGenerateTurnStream: %v", err)
+	}
+	// waiting must arrive while the lock is still held by this test.
+	type recvResult struct {
+		chunk *agentv1.AddAndGenerateTurnStreamResponse
+		err   error
+	}
+	recvCh := make(chan recvResult, 1)
+	go func() {
+		c, err := stream.Recv()
+		recvCh <- recvResult{c, err}
+	}()
+	select {
+	case res := <-recvCh:
+		if res.err != nil {
+			t.Fatalf("first frame error: %v", res.err)
+		}
+		if !res.chunk.GetWaiting() || res.chunk.GetPosition() != 0 {
+			t.Fatalf("first frame = %+v, want waiting position 0", res.chunk)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("waiting frame did not arrive while the lock was held")
+	}
+	// started must not arrive until the lock is released.
+	select {
+	case res := <-recvCh:
+		t.Fatalf("frame arrived before release: %+v", res.chunk)
+	case <-time.After(200 * time.Millisecond):
+	}
+	lock.Release()
+	go func() {
+		c, err := stream.Recv()
+		recvCh <- recvResult{c, err}
+	}()
+	select {
+	case res := <-recvCh:
+		if res.err != nil || !res.chunk.GetStarted() {
+			t.Fatalf("frame after release = %+v err=%v, want started", res.chunk, res.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("started frame did not arrive after release")
+	}
+}
