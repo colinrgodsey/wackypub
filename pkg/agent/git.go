@@ -43,6 +43,7 @@ const DefaultAgentGitignoreContent = `# Default WackyPub agent gitignore rules (
 !/session.jsonl
 !/scratchpad/
 !/scratchpad/**
+wait-tickets/
 !/skills/
 !/skills/**
 !/tools/
@@ -61,7 +62,10 @@ func EnsureWorkspaceGitignore(wsDir string) error {
 	return os.WriteFile(ignorePath, []byte(DefaultWorkspaceRootGitignoreContent), 0644)
 }
 
-// EnsureAgentGitignore creates <agentDir>/.gitignore if it does not already exist.
+// EnsureAgentGitignore creates <agentDir>/.gitignore if it does not
+// already exist. Existing files are never rewritten: the default content
+// ignores everything except whitelisted paths, so wait-tickets/ is
+// already excluded for existing agents too.
 func EnsureAgentGitignore(agentDir string) error {
 	if agentDir == "" {
 		return nil

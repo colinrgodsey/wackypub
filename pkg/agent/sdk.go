@@ -979,7 +979,7 @@ func (s *AgentSDK) generateTurnImplWorkspace(ctx context.Context, workspaceDir, 
 // response chunks as they arrive under a single lock. Hook warnings are surfaced via the
 // optional onWarning callback(s) rather than emitted into the text stream.
 func (s *AgentSDK) addAndGenerateTurnStreamImpl(ctx context.Context, agentID string, userMessage string, onWarning ...func(string)) iter.Seq2[string, error] {
-	return s.addAndGenerateTurnStreamImplWorkspace(ctx, "", agentID, userMessage, onWarning...)
+	return s.addAndGenerateTurnStreamImplWorkspace(ctx, "", agentID, userMessage, false, nil, nil, onWarning...)
 }
 
 // addAndGenerateTurnStreamImplWorkspace is addAndGenerateTurnStreamImpl against an
@@ -1002,7 +1002,7 @@ func logHookWarnings(agentID string, warnings []string) {
 	}
 }
 
-func (s *AgentSDK) addAndGenerateTurnStreamImplWorkspace(ctx context.Context, workspaceDir, agentID, userMessage string, onWarning ...func(string)) iter.Seq2[string, error] {
+func (s *AgentSDK) addAndGenerateTurnStreamImplWorkspace(ctx context.Context, workspaceDir, agentID, userMessage string, reportWaiting bool, onWaiting func(ahead int), onStarted func(), onWarning ...func(string)) iter.Seq2[string, error] {
 	return func(yield func(string, error) bool) {
 		if agentID == "" {
 			yield("", errAgentIDRequired)
@@ -1028,10 +1028,17 @@ func (s *AgentSDK) addAndGenerateTurnStreamImplWorkspace(ctx context.Context, wo
 			return
 		}
 
-		lock, err := AcquireSessionLockContext(ctx, agentDir)
+		var waitFn []func(int)
+		if reportWaiting && onWaiting != nil {
+			waitFn = []func(int){onWaiting}
+		}
+		lock, err := AcquireSessionLockContext(ctx, agentDir, waitFn...)
 		if err != nil {
 			yield("", fmt.Errorf("failed to acquire session lock: %w", err))
 			return
+		}
+		if reportWaiting && onStarted != nil {
+			onStarted()
 		}
 		defer lock.Release()
 
@@ -1377,7 +1384,7 @@ func (s *AgentSDK) addAndGenerateTurnImpl(ctx context.Context, agentID string, u
 func (s *AgentSDK) addAndGenerateTurnImplWorkspace(ctx context.Context, workspaceDir, agentID, userMessage string) (*GenerateTurnResult, error) {
 	var warnings []string
 	var chunks []string
-	for chunk, err := range s.addAndGenerateTurnStreamImplWorkspace(ctx, workspaceDir, agentID, userMessage, func(w string) {
+	for chunk, err := range s.addAndGenerateTurnStreamImplWorkspace(ctx, workspaceDir, agentID, userMessage, false, nil, nil, func(w string) {
 		warnings = append(warnings, w)
 	}) {
 		if err != nil {
@@ -1432,12 +1439,31 @@ func (s *AgentSDK) AddAndGenerateTurnStream(req *agentv1.AddAndGenerateTurnStrea
 	// M1 liveness: same push-path shape as GenerateTurnStream. Warnings flow on their own
 	// channel (the generator goroutine must never send on the grpc stream - it is not safe
 	// for concurrent Send; the handler is the single sender).
+	type waitSignal struct {
+		started bool
+		ahead   int
+	}
 	type aagItem struct {
 		chunk string
 		err   error
+		sig   *waitSignal
 	}
 	items := make(chan aagItem, 8)
 	warnings := make(chan string, 8)
+	// Signals travel on the same channel as chunks, in the order the
+	// impl emits them, so started always precedes the first text.
+	onWaiting := func(ahead int) {
+		select {
+		case items <- aagItem{sig: &waitSignal{ahead: ahead}}:
+		case <-ctx.Done():
+		}
+	}
+	onStarted := func() {
+		select {
+		case items <- aagItem{sig: &waitSignal{started: true}}:
+		case <-ctx.Done():
+		}
+	}
 	go func() {
 		defer close(items)
 		defer close(warnings)
@@ -1464,7 +1490,7 @@ func (s *AgentSDK) AddAndGenerateTurnStream(req *agentv1.AddAndGenerateTurnStrea
 			case <-ctx.Done():
 			}
 		}
-		for chunk, err := range s.addAndGenerateTurnStreamImplWorkspace(ctx, wsDir, agentID, userMsg, onWarning) {
+		for chunk, err := range s.addAndGenerateTurnStreamImplWorkspace(ctx, wsDir, agentID, userMsg, req.GetReportWaiting(), onWaiting, onStarted, onWarning) {
 			select {
 			case items <- aagItem{chunk: chunk, err: err}:
 			case <-ctx.Done():
@@ -1473,15 +1499,25 @@ func (s *AgentSDK) AddAndGenerateTurnStream(req *agentv1.AddAndGenerateTurnStrea
 		}
 	}()
 
+	// When the client opted in, started must be the first frame of the
+	// turn: warnings and tool events wait on nil channels until it is sent.
+	reportWaiting := req != nil && req.GetReportWaiting()
+	startedSent := !reportWaiting
 	for {
+		var warnCh chan string
+		var notifyCh <-chan struct{}
+		if startedSent {
+			warnCh = warnings
+			notifyCh = sink.Notify()
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-sink.Notify():
+		case <-notifyCh:
 			if err := sendAAGToolEvents(stream, sink.Drain()); err != nil {
 				return err
 			}
-		case w := <-warnings:
+		case w := <-warnCh:
 			if w == "" {
 				continue
 			}
@@ -1489,6 +1525,17 @@ func (s *AgentSDK) AddAndGenerateTurnStream(req *agentv1.AddAndGenerateTurnStrea
 				return err
 			}
 		case it, ok := <-items:
+			if it.sig != nil {
+				if it.sig.started {
+					if err := stream.Send(&agentv1.AddAndGenerateTurnStreamResponse{Started: true}); err != nil {
+						return err
+					}
+					startedSent = true
+				} else if err := stream.Send(&agentv1.AddAndGenerateTurnStreamResponse{Waiting: true, Position: int32(it.sig.ahead)}); err != nil {
+					return err
+				}
+				continue
+			}
 			if !ok {
 				// Generator finished: drain any remaining warnings (ok-form handles the closed
 				// channel - a closed channel is always ready, so single-value receive would spin)

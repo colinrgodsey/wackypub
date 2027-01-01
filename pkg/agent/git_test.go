@@ -366,3 +366,103 @@ func TestPushWorkspaceAndAgentsErrorPropagation(t *testing.T) {
 		t.Errorf("expected error message describing push failure, got: %v", err)
 	}
 }
+
+func TestAgentGitignoreExcludesWaitTickets(t *testing.T) {
+	wsDir := t.TempDir()
+	if err := InitAgentGit(wsDir, "ticketagent"); err != nil {
+		t.Fatalf("InitAgentGit failed: %v", err)
+	}
+	agentDir := filepath.Join(wsDir, "ticketagent")
+	// A live wait ticket sitting in the agent folder must never be staged.
+	ticketDir := filepath.Join(agentDir, "wait-tickets")
+	if err := os.MkdirAll(ticketDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ticketDir, "01798760000000000001-1-abcdef01.ticket"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := git.PlainOpen(agentDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Add("."); err != nil {
+		t.Fatal(err)
+	}
+	status, err := w.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, entry := range status {
+		if strings.Contains(path, "wait-tickets") {
+			t.Fatalf("wait ticket %q present in status: %+v", path, entry)
+		}
+		if path != ".gitignore" {
+			t.Fatalf("unexpected staged path %q: %+v", path, entry)
+		}
+	}
+}
+
+func TestEnsureAgentGitignoreLeavesExistingUntouched(t *testing.T) {
+	agentDir := t.TempDir()
+	// Existing .gitignore without a trailing newline must not be rewritten.
+	original := []byte("*\n!/session.jsonl")
+	if err := os.WriteFile(filepath.Join(agentDir, ".gitignore"), original, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureAgentGitignore(agentDir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(agentDir, ".gitignore"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(original) {
+		t.Fatalf(".gitignore mutated: got %q, want %q", got, original)
+	}
+}
+
+func TestCommitWorkspaceEventIgnoresLiveTicket(t *testing.T) {
+	wsDir := t.TempDir()
+	if err := InitAgentGit(wsDir, "ticketcommit"); err != nil {
+		t.Fatalf("InitAgentGit failed: %v", err)
+	}
+	agentDir := filepath.Join(wsDir, "ticketcommit")
+	// A live wait ticket sits in the agent folder while a commit runs.
+	if err := os.MkdirAll(filepath.Join(agentDir, "wait-tickets"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "wait-tickets", "01798760000000000001-1-abcdef01.ticket"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendSessionTurn(agentDir, "user", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitWorkspaceEvent(wsDir, "ticketcommit", "user"); err != nil {
+		t.Fatalf("CommitWorkspaceEvent failed: %v", err)
+	}
+	repo, err := git.PlainOpen(agentDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := repo.Head()
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit, err := repo.CommitObject(head.Hash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := commit.Tree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range tree.Entries {
+		if strings.Contains(entry.Name, "wait-tickets") {
+			t.Fatalf("wait ticket committed: %v", entry.Name)
+		}
+	}
+}

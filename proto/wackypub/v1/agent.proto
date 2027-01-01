@@ -1039,6 +1039,22 @@ message AddAndGenerateTurnStreamRequest {
 
   // a2a_metadata optionally carries Agent2Agent attribution context (D33).
   A2AMetadata a2a_metadata = 4;
+
+  // report_waiting opts in to waiting/started signals (additive, default
+  // false). The wait-ticket line is always enforced regardless of this
+  // flag; the flag only controls whether the server reports it. When
+  // set and the agent's session lock is held, the server sends one
+  // response with waiting set once the caller has taken its place in the
+  // wait line, and one with started set once the lock is held (started
+  // always precedes the first text chunk). Without it, no waiting or
+  // started responses are sent, but callers still stand in line.
+  // Bridged agents: the routing server forwards AddAndGenerateTurnStream
+  // transparently, so a bridge to a wackypub backend that supports this
+  // field relays waiting/position/started normally. An external bridge
+  // that implements AgentService itself and runs turns over a raw
+  // session.lock (e.g. wackyacp) does not stand in the wait-ticket line
+  // and cannot produce waiting/started responses.
+  bool report_waiting = 5;
 }
 
 // AddAndGenerateTurnStreamResponse is one streamed unit of an add-and-generate turn: either
@@ -1058,6 +1074,21 @@ message AddAndGenerateTurnStreamResponse {
 
   // tool_call_update reports a tool invocation outcome (additive; empty when not present).
   ToolCallUpdate tool_call_update = 5;
+
+  // waiting is set on the single acknowledgement sent when the client
+  // opted in with report_waiting and the session lock is held. text is
+  // empty on such a message. Additive: old clients ignore it.
+  bool waiting = 6;
+  // started is set once the session lock is held and the turn is about to
+  // run (only when the client opted in). An idle agent sends started
+  // immediately and no waiting.
+  bool started = 7;
+
+  // position is how many live waiters are ahead of this caller, set only
+  // on waiting responses. It counts waiters only: the turn currently
+  // holding the lock is not included (it is not waiting). 0 means the
+  // lock is held by a turn that is not itself waiting.
+  int32 position = 8;
 }
 
 // AddAndGenerateTurnRequest specifies parameters for the non-streaming add-and-generate twin.
