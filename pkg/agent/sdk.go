@@ -1028,12 +1028,11 @@ func (s *AgentSDK) addAndGenerateTurnStreamImplWorkspace(ctx context.Context, wo
 			return
 		}
 
+		var waitFn []func(int)
 		if reportWaiting && onWaiting != nil {
-			if holder, herr := sessionLockHolder(agentDir); herr == nil && holder.held {
-				onWaiting(countWaitTickets(agentDir))
-			}
+			waitFn = []func(int){onWaiting}
 		}
-		lock, err := AcquireSessionLockContext(ctx, agentDir)
+		lock, err := AcquireSessionLockContext(ctx, agentDir, waitFn...)
 		if err != nil {
 			yield("", fmt.Errorf("failed to acquire session lock: %w", err))
 			return
@@ -1440,27 +1439,29 @@ func (s *AgentSDK) AddAndGenerateTurnStream(req *agentv1.AddAndGenerateTurnStrea
 	// M1 liveness: same push-path shape as GenerateTurnStream. Warnings flow on their own
 	// channel (the generator goroutine must never send on the grpc stream - it is not safe
 	// for concurrent Send; the handler is the single sender).
-	type aagItem struct {
-		chunk string
-		err   error
-	}
-	items := make(chan aagItem, 8)
-	warnings := make(chan string, 8)
 	type waitSignal struct {
 		started bool
 		ahead   int
 	}
-	signals := make(chan waitSignal, 2)
+	type aagItem struct {
+		chunk string
+		err   error
+		sig   *waitSignal
+	}
+	items := make(chan aagItem, 8)
+	warnings := make(chan string, 8)
+	// Signals travel on the same channel as chunks, in the order the
+	// impl emits them, so started always precedes the first text.
 	onWaiting := func(ahead int) {
 		select {
-		case signals <- waitSignal{ahead: ahead}:
-		default:
+		case items <- aagItem{sig: &waitSignal{ahead: ahead}}:
+		case <-ctx.Done():
 		}
 	}
 	onStarted := func() {
 		select {
-		case signals <- waitSignal{started: true}:
-		default:
+		case items <- aagItem{sig: &waitSignal{started: true}}:
+		case <-ctx.Done():
 		}
 	}
 	go func() {
@@ -1506,14 +1507,6 @@ func (s *AgentSDK) AddAndGenerateTurnStream(req *agentv1.AddAndGenerateTurnStrea
 			if err := sendAAGToolEvents(stream, sink.Drain()); err != nil {
 				return err
 			}
-		case sig := <-signals:
-			if sig.started {
-				if err := stream.Send(&agentv1.AddAndGenerateTurnStreamResponse{Started: true}); err != nil {
-					return err
-				}
-			} else if err := stream.Send(&agentv1.AddAndGenerateTurnStreamResponse{Waiting: true, Position: int32(sig.ahead)}); err != nil {
-				return err
-			}
 		case w := <-warnings:
 			if w == "" {
 				continue
@@ -1522,6 +1515,16 @@ func (s *AgentSDK) AddAndGenerateTurnStream(req *agentv1.AddAndGenerateTurnStrea
 				return err
 			}
 		case it, ok := <-items:
+			if it.sig != nil {
+				if it.sig.started {
+					if err := stream.Send(&agentv1.AddAndGenerateTurnStreamResponse{Started: true}); err != nil {
+						return err
+					}
+				} else if err := stream.Send(&agentv1.AddAndGenerateTurnStreamResponse{Waiting: true, Position: int32(it.sig.ahead)}); err != nil {
+					return err
+				}
+				continue
+			}
 			if !ok {
 				// Generator finished: drain any remaining warnings (ok-form handles the closed
 				// channel - a closed channel is always ready, so single-value receive would spin)

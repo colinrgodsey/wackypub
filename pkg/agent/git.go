@@ -43,6 +43,7 @@ const DefaultAgentGitignoreContent = `# Default WackyPub agent gitignore rules (
 !/session.jsonl
 !/scratchpad/
 !/scratchpad/**
+wait-tickets/
 !/skills/
 !/skills/**
 !/tools/
@@ -61,16 +62,31 @@ func EnsureWorkspaceGitignore(wsDir string) error {
 	return os.WriteFile(ignorePath, []byte(DefaultWorkspaceRootGitignoreContent), 0644)
 }
 
-// EnsureAgentGitignore creates <agentDir>/.gitignore if it does not already exist.
+// EnsureAgentGitignore creates <agentDir>/.gitignore if it does not
+// already exist, and appends the wait-tickets/ rule to an existing one
+// that lacks it, so session-lock wait tickets never end up in an
+// agent's commits (existing agents included).
 func EnsureAgentGitignore(agentDir string) error {
 	if agentDir == "" {
 		return nil
 	}
 	ignorePath := filepath.Join(agentDir, ".gitignore")
-	if pathExists(ignorePath) {
+	if !pathExists(ignorePath) {
+		return os.WriteFile(ignorePath, []byte(DefaultAgentGitignoreContent), 0644)
+	}
+	data, err := os.ReadFile(ignorePath)
+	if err != nil {
 		return nil
 	}
-	return os.WriteFile(ignorePath, []byte(DefaultAgentGitignoreContent), 0644)
+	if !strings.Contains(string(data), "wait-tickets/") {
+		f, err := os.OpenFile(ignorePath, os.O_APPEND|os.O_WRONLY, 0644)
+		if err != nil {
+			return nil
+		}
+		defer f.Close()
+		_, _ = f.WriteString("wait-tickets/\n")
+	}
+	return nil
 }
 
 // IsWorkspaceGitRepo returns true if <dir>/.git exists as a directory or regular file.

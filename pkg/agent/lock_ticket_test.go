@@ -229,3 +229,90 @@ func TestWaitTicket_TicketFailureFallsBack(t *testing.T) {
 		t.Fatal("fallback waiter never acquired")
 	}
 }
+
+// writeLeftoverTicket drops a ticket file by hand (unlocked, aged past
+// the grace) as if its owner died or was killed before locking it.
+func writeLeftoverTicket(t *testing.T, agentDir, name string, content []byte) string {
+	t.Helper()
+	dir := filepath.Join(agentDir, waitTicketsDirName)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, content, 0644); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-ticketGrace - time.Second)
+	if err := os.Chtimes(path, past, past); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestWaitTicket_LeftoverWithLivingPIDPasses(t *testing.T) {
+	agentDir := t.TempDir()
+	// A leftover ticket naming a living process (e.g. a reused PID after
+	// a reboot): liveness is decided by the lock, not the number.
+	writeLeftoverTicket(t, agentDir, "01798760000000000001-1-living.ticket", []byte("1\n"))
+	l, err := AcquireSessionLockContext(context.Background(), agentDir)
+	if err != nil {
+		t.Fatalf("leftover ticket blocked the lock: %v", err)
+	}
+	l.Release()
+	if n := waitTicketsPresent(t, agentDir); n != 0 {
+		t.Fatalf("%d leftover ticket files remain", n)
+	}
+}
+
+func TestWaitTicket_EmptyTicketPasses(t *testing.T) {
+	agentDir := t.TempDir()
+	// Empty: the owner was killed between creating the file and locking it.
+	writeLeftoverTicket(t, agentDir, "01798760000000000002-42-empty.ticket", nil)
+	l, err := AcquireSessionLockContext(context.Background(), agentDir)
+	if err != nil {
+		t.Fatalf("empty ticket blocked the lock: %v", err)
+	}
+	l.Release()
+	if n := waitTicketsPresent(t, agentDir); n != 0 {
+		t.Fatalf("%d empty ticket files remain", n)
+	}
+}
+
+func TestWaitTicket_NewcomerDoesNotJumpLine(t *testing.T) {
+	agentDir := t.TempDir()
+	holder, err := AcquireSessionLockContext(context.Background(), agentDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var order []string
+	acquire := func(name string, wg *sync.WaitGroup) {
+		defer wg.Done()
+		l, err := AcquireSessionLockContext(context.Background(), agentDir)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			return
+		}
+		mu.Lock()
+		order = append(order, name)
+		mu.Unlock()
+		l.Release()
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go acquire("waiter", &wg)
+	// Ensure the waiter has taken its ticket before releasing.
+	deadline := time.Now().Add(10 * time.Second)
+	for waitTicketsPresent(t, agentDir) < 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if waitTicketsPresent(t, agentDir) < 1 {
+		t.Fatal("waiter never took a ticket")
+	}
+	holder.Release()
+	go acquire("newcomer", &wg)
+	wg.Wait()
+	if len(order) != 2 || order[0] != "waiter" || order[1] != "newcomer" {
+		t.Fatalf("order = %v, want [waiter newcomer]", order)
+	}
+}

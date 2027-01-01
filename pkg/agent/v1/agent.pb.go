@@ -3806,9 +3806,14 @@ type AddAndGenerateTurnStreamRequest struct {
 	A2AMetadata *A2AMetadata `protobuf:"bytes,4,opt,name=a2a_metadata,json=a2aMetadata,proto3" json:"a2a_metadata,omitempty"`
 	// report_waiting opts in to waiting/started signals (additive, default
 	// false). When set and the agent's session lock is held, the server
-	// sends one response with waiting set before blocking on the lock, and
-	// one with started set once the lock is held. Without it nothing
-	// changes: no waiting, no started, first-to-get-the-lock as always.
+	// sends one response with waiting set once the caller has taken its
+	// place in the wait line, and one with started set once the lock is
+	// held (started always precedes the first text chunk). Without it
+	// nothing changes: no waiting, no started, first-to-get-the-lock as
+	// always. For an agent behind a bridge, the signal is produced by the
+	// server behind the bridge when the turn reaches it; a bridge that
+	// runs the turn itself (e.g. a stdio bridge) cannot produce it, and
+	// such turns behave as if report_waiting were unset.
 	ReportWaiting bool `protobuf:"varint,5,opt,name=report_waiting,json=reportWaiting,proto3" json:"report_waiting,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -3901,8 +3906,10 @@ type AddAndGenerateTurnStreamResponse struct {
 	// run (only when the client opted in). An idle agent sends started
 	// immediately and no waiting.
 	Started bool `protobuf:"varint,7,opt,name=started,proto3" json:"started,omitempty"`
-	// position is how many waiters are ahead, set only on waiting
-	// responses (0 when the lock is held by a turn that has not queued).
+	// position is how many live waiters are ahead of this caller, set only
+	// on waiting responses. It counts waiters only: the turn currently
+	// holding the lock is not included (it is not waiting). 0 means the
+	// lock is held by a turn that is not itself waiting.
 	Position      int32 `protobuf:"varint,8,opt,name=position,proto3" json:"position,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
