@@ -79,7 +79,13 @@ func holdBridgedTurnLock(ctx context.Context, sdk *adkAgent.AgentSDK, agentID st
 	if _, bridged := manifest.Lookup(agentID); !bridged {
 		return nil, nil
 	}
-	lock, err := adkAgent.AcquireSessionLockContext(ctx, sdk.AgentDir(agentID))
+	lock, err := adkAgent.AcquireSessionLockContext(ctx, sdk.AgentDir(agentID), func(ahead int) {
+		if ahead > 0 {
+			fmt.Fprintf(os.Stderr, "Queued — %d ahead\n", ahead)
+		} else {
+			fmt.Fprintln(os.Stderr, "Queued — agent busy")
+		}
+	})
 	if err != nil {
 		return nil, err
 	}

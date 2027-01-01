@@ -386,7 +386,7 @@ func TestWaitTicket_TempFilesIgnored(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, blocked := lineBlocked(agentDir, ""); blocked {
+	if _, blocked := lineBlocked(agentDir, waitTicketsDirName, ""); blocked {
 		t.Fatal("temp files block the line")
 	}
 	for _, f := range []string{tmpOld, tmpNew} {
