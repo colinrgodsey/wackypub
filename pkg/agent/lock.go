@@ -221,8 +221,9 @@ func takeWaitTicket(agentDir string) (string, *os.File, error) {
 	if _, err := rand.Read(suffix); err != nil {
 		return "", nil, err
 	}
-	name := fmt.Sprintf("%020d-%d-%s.ticket", time.Now().UnixNano(), os.Getpid(), hex.EncodeToString(suffix))
-	tmp := filepath.Join(dir, ".tmp-"+name)
+	// The temporary name does not end in .ticket and does not sort before
+	// real tickets: it is invisible to the line scan until renamed.
+	tmp := filepath.Join(dir, fmt.Sprintf(".tmp-%d-%s", os.Getpid(), hex.EncodeToString(suffix)))
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0644)
 	if err != nil {
 		return "", nil, err
@@ -232,7 +233,9 @@ func takeWaitTicket(agentDir string) (string, *os.File, error) {
 		os.Remove(tmp)
 		return "", nil, err
 	}
-	path := filepath.Join(dir, name)
+	// Sample the timestamp after locking, right before the rename, so
+	// ordering cannot invert across concurrent callers.
+	path := filepath.Join(dir, fmt.Sprintf("%020d-%d-%s.ticket", time.Now().UnixNano(), os.Getpid(), hex.EncodeToString(suffix)))
 	if err := os.Rename(tmp, path); err != nil {
 		f.Close()
 		os.Remove(tmp)
@@ -263,7 +266,7 @@ func earlierTickets(agentDir, ownName string) []string {
 	var out []string
 	for _, e := range entries {
 		name := e.Name()
-		if !strings.HasSuffix(name, ".ticket") {
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".ticket") {
 			continue
 		}
 		if ownName != "" && name >= ownName {

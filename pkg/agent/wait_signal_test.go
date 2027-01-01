@@ -209,3 +209,60 @@ func TestWaitingSignal_StreamOrder(t *testing.T) {
 		t.Fatalf("waiting position = %v, want [0] (running turn is not a waiter)", positions)
 	}
 }
+
+// A hook warning must not overtake Started: the handler gates the
+// warnings channel until Started is sent when report_waiting is set.
+func TestWaitingSignal_WarningAfterStarted(t *testing.T) {
+	sdk, wsDir, agentID, calls, release := waitSignalWorld(t)
+	writeHookScript(t, filepath.Join(wsDir, agentID), "00-bad", "#!/bin/sh\necho corrupt\n")
+	done1 := make(chan struct{})
+	go func() {
+		stream := NewInProcessStream[agentv1.AddAndGenerateTurnStreamResponse](context.Background(), 16)
+		go func() {
+			defer stream.Close()
+			sdk.AddAndGenerateTurnStream(&agentv1.AddAndGenerateTurnStreamRequest{AgentId: agentID, WorkspaceDir: wsDir, UserMessage: "first"}, stream)
+		}()
+		for range stream.Chunks() {
+		}
+		close(done1)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for calls.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if calls.Load() < 1 {
+		t.Fatal("first turn never reached the model")
+	}
+	stream := NewInProcessStream[agentv1.AddAndGenerateTurnStreamResponse](context.Background(), 16)
+	streamErr := make(chan error, 1)
+	go func() {
+		defer stream.Close()
+		streamErr <- sdk.AddAndGenerateTurnStream(&agentv1.AddAndGenerateTurnStreamRequest{AgentId: agentID, WorkspaceDir: wsDir, UserMessage: "second", ReportWaiting: true}, stream)
+	}()
+	var seen []string
+	for chunk := range stream.Chunks() {
+		switch {
+		case chunk.GetWaiting():
+			seen = append(seen, "waiting")
+			close(release)
+		case chunk.GetStarted():
+			seen = append(seen, "started")
+		case chunk.GetWarning() != "":
+			seen = append(seen, "warning")
+		case chunk.GetText() != "":
+			seen = append(seen, "text")
+		}
+	}
+	select {
+	case err := <-streamErr:
+		if err != nil {
+			t.Fatalf("second turn: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("second turn did not finish")
+	}
+	<-done1
+	if len(seen) < 4 || seen[0] != "waiting" || seen[1] != "started" || seen[2] != "warning" || seen[3] != "text" {
+		t.Fatalf("stream order = %v, want [waiting started warning text]", seen)
+	}
+}

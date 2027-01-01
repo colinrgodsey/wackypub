@@ -313,13 +313,17 @@ func TestWaitTicket_NewcomerDoesNotJumpLine(t *testing.T) {
 	}
 }
 
+// Concurrent arrivals: every waiter gets exactly one position in range,
+// and the head of the line reports 0. Exact per-waiter positions under
+// truly concurrent arrivals are not guaranteed (a waiter can count
+// before an earlier arrival's rename lands); the gated sequential test
+// covers exact positions.
 func TestWaitTicket_PositionAcrossWaiters(t *testing.T) {
 	agentDir := t.TempDir()
 	holder, err := AcquireSessionLockContext(context.Background(), agentDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var mu sync.Mutex
 	positions := make([]int, 3)
 	for i := range positions {
 		positions[i] = -1
@@ -340,9 +344,7 @@ func TestWaitTicket_PositionAcrossWaiters(t *testing.T) {
 			if len(got) != 1 {
 				t.Errorf("waiter %d: onWait fired %d times, want 1", idx, len(got))
 			}
-			mu.Lock()
 			positions[idx] = got[0]
-			mu.Unlock()
 			l.Release()
 		}(i)
 	}
@@ -355,16 +357,87 @@ func TestWaitTicket_PositionAcrossWaiters(t *testing.T) {
 	}
 	holder.Release()
 	wg.Wait()
-	seen := map[int]bool{}
+	zeroSeen := false
 	for _, pos := range positions {
-		if seen[pos] {
-			t.Fatalf("duplicate position %d in %v", pos, positions)
+		if pos < 0 || pos > 2 {
+			t.Fatalf("position %d out of range in %v", pos, positions)
 		}
-		seen[pos] = true
+		if pos == 0 {
+			zeroSeen = true
+		}
 	}
-	for want := 0; want < 3; want++ {
-		if !seen[want] {
-			t.Fatalf("positions = %v, want a permutation of [0 1 2]", positions)
+	if !zeroSeen {
+		t.Fatalf("no waiter reported position 0: %v", positions)
+	}
+}
+
+func TestWaitTicket_TempFilesIgnored(t *testing.T) {
+	agentDir := t.TempDir()
+	dir := filepath.Join(agentDir, waitTicketsDirName)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// An unlocked temporary file (the old .tmp-<name>.ticket form and the
+	// new .tmp-<pid>-<rand> form) must never be treated as a ticket.
+	tmpOld := filepath.Join(dir, ".tmp-01798760000000000001-1-abcdef01.ticket")
+	tmpNew := filepath.Join(dir, ".tmp-1-abcdef01")
+	for _, f := range []string{tmpOld, tmpNew} {
+		if err := os.WriteFile(f, nil, 0644); err != nil {
+			t.Fatal(err)
 		}
+	}
+	if _, blocked := lineBlocked(agentDir, ""); blocked {
+		t.Fatal("temp files block the line")
+	}
+	for _, f := range []string{tmpOld, tmpNew} {
+		if _, err := os.Stat(f); err != nil {
+			t.Fatalf("temp file %s was removed by the line scan: %v", f, err)
+		}
+	}
+	l, err := AcquireSessionLockContext(context.Background(), agentDir)
+	if err != nil {
+		t.Fatalf("temp files blocked acquisition: %v", err)
+	}
+	l.Release()
+}
+
+func TestWaitTicket_SequentialArrivalExactPositions(t *testing.T) {
+	agentDir := t.TempDir()
+	holder, err := AcquireSessionLockContext(context.Background(), agentDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	positions := make([]int, 3)
+	for i := range positions {
+		positions[i] = -1
+	}
+	var wg sync.WaitGroup
+	// Launch waiters one at a time, waiting for each ticket to appear
+	// before the next starts: arrival order is then deterministic.
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			l, err := AcquireSessionLockContext(context.Background(), agentDir, func(ahead int) {
+				positions[idx] = ahead
+			})
+			if err != nil {
+				t.Errorf("waiter: %v", err)
+				return
+			}
+			l.Release()
+		}(i)
+		deadline := time.Now().Add(10 * time.Second)
+		for waitTicketsPresent(t, agentDir) < i+1 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if waitTicketsPresent(t, agentDir) < i+1 {
+			t.Fatalf("waiter %d never took a ticket", i)
+		}
+	}
+	holder.Release()
+	wg.Wait()
+	if fmt.Sprint(positions) != "[0 1 2]" {
+		t.Fatalf("positions = %v, want [0 1 2] in arrival order", positions)
 	}
 }
