@@ -366,3 +366,42 @@ func TestPushWorkspaceAndAgentsErrorPropagation(t *testing.T) {
 		t.Errorf("expected error message describing push failure, got: %v", err)
 	}
 }
+
+func TestAgentGitignoreExcludesWaitTickets(t *testing.T) {
+	wsDir := t.TempDir()
+	if err := InitAgentGit(wsDir, "ticketagent"); err != nil {
+		t.Fatalf("InitAgentGit failed: %v", err)
+	}
+	agentDir := filepath.Join(wsDir, "ticketagent")
+	// A live wait ticket sitting in the agent folder must never be staged.
+	ticketDir := filepath.Join(agentDir, "wait-tickets")
+	if err := os.MkdirAll(ticketDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ticketDir, "01798760000000000001-1-abcdef01.ticket"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := git.PlainOpen(agentDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Add("."); err != nil {
+		t.Fatal(err)
+	}
+	status, err := w.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, entry := range status {
+		if strings.Contains(path, "wait-tickets") {
+			t.Fatalf("wait ticket %q present in status: %+v", path, entry)
+		}
+		if path != ".gitignore" {
+			t.Fatalf("unexpected staged path %q: %+v", path, entry)
+		}
+	}
+}
