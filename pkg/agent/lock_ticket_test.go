@@ -230,8 +230,8 @@ func TestWaitTicket_TicketFailureFallsBack(t *testing.T) {
 	}
 }
 
-// writeLeftoverTicket drops a ticket file by hand (unlocked, aged past
-// the grace) as if its owner died or was killed before locking it.
+// writeLeftoverTicket drops a ticket file by hand (unlocked) as if its
+// owner died before taking the line.
 func writeLeftoverTicket(t *testing.T, agentDir, name string, content []byte) string {
 	t.Helper()
 	dir := filepath.Join(agentDir, waitTicketsDirName)
@@ -240,10 +240,6 @@ func writeLeftoverTicket(t *testing.T, agentDir, name string, content []byte) st
 	}
 	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, content, 0644); err != nil {
-		t.Fatal(err)
-	}
-	past := time.Now().Add(-ticketGrace - time.Second)
-	if err := os.Chtimes(path, past, past); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -314,5 +310,61 @@ func TestWaitTicket_NewcomerDoesNotJumpLine(t *testing.T) {
 	wg.Wait()
 	if len(order) != 2 || order[0] != "waiter" || order[1] != "newcomer" {
 		t.Fatalf("order = %v, want [waiter newcomer]", order)
+	}
+}
+
+func TestWaitTicket_PositionAcrossWaiters(t *testing.T) {
+	agentDir := t.TempDir()
+	holder, err := AcquireSessionLockContext(context.Background(), agentDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	positions := make([]int, 3)
+	for i := range positions {
+		positions[i] = -1
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			var got []int
+			l, err := AcquireSessionLockContext(context.Background(), agentDir, func(ahead int) {
+				got = append(got, ahead)
+			})
+			if err != nil {
+				t.Errorf("waiter: %v", err)
+				return
+			}
+			if len(got) != 1 {
+				t.Errorf("waiter %d: onWait fired %d times, want 1", idx, len(got))
+			}
+			mu.Lock()
+			positions[idx] = got[0]
+			mu.Unlock()
+			l.Release()
+		}(i)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for waitTicketsPresent(t, agentDir) < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if waitTicketsPresent(t, agentDir) < 3 {
+		t.Fatal("waiters never took tickets")
+	}
+	holder.Release()
+	wg.Wait()
+	seen := map[int]bool{}
+	for _, pos := range positions {
+		if seen[pos] {
+			t.Fatalf("duplicate position %d in %v", pos, positions)
+		}
+		seen[pos] = true
+	}
+	for want := 0; want < 3; want++ {
+		if !seen[want] {
+			t.Fatalf("positions = %v, want a permutation of [0 1 2]", positions)
+		}
 	}
 }

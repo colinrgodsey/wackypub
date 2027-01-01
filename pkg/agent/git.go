@@ -63,30 +63,18 @@ func EnsureWorkspaceGitignore(wsDir string) error {
 }
 
 // EnsureAgentGitignore creates <agentDir>/.gitignore if it does not
-// already exist, and appends the wait-tickets/ rule to an existing one
-// that lacks it, so session-lock wait tickets never end up in an
-// agent's commits (existing agents included).
+// already exist. Existing files are never rewritten: the default content
+// ignores everything except whitelisted paths, so wait-tickets/ is
+// already excluded for existing agents too.
 func EnsureAgentGitignore(agentDir string) error {
 	if agentDir == "" {
 		return nil
 	}
 	ignorePath := filepath.Join(agentDir, ".gitignore")
-	if !pathExists(ignorePath) {
-		return os.WriteFile(ignorePath, []byte(DefaultAgentGitignoreContent), 0644)
-	}
-	data, err := os.ReadFile(ignorePath)
-	if err != nil {
+	if pathExists(ignorePath) {
 		return nil
 	}
-	if !strings.Contains(string(data), "wait-tickets/") {
-		f, err := os.OpenFile(ignorePath, os.O_APPEND|os.O_WRONLY, 0644)
-		if err != nil {
-			return nil
-		}
-		defer f.Close()
-		_, _ = f.WriteString("wait-tickets/\n")
-	}
-	return nil
+	return os.WriteFile(ignorePath, []byte(DefaultAgentGitignoreContent), 0644)
 }
 
 // IsWorkspaceGitRepo returns true if <dir>/.git exists as a directory or regular file.

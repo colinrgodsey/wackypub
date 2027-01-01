@@ -1499,15 +1499,25 @@ func (s *AgentSDK) AddAndGenerateTurnStream(req *agentv1.AddAndGenerateTurnStrea
 		}
 	}()
 
+	// When the client opted in, started must be the first frame of the
+	// turn: warnings and tool events wait on nil channels until it is sent.
+	reportWaiting := req != nil && req.GetReportWaiting()
+	startedSent := !reportWaiting
 	for {
+		var warnCh chan string
+		var notifyCh <-chan struct{}
+		if startedSent {
+			warnCh = warnings
+			notifyCh = sink.Notify()
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-sink.Notify():
+		case <-notifyCh:
 			if err := sendAAGToolEvents(stream, sink.Drain()); err != nil {
 				return err
 			}
-		case w := <-warnings:
+		case w := <-warnCh:
 			if w == "" {
 				continue
 			}
@@ -1520,6 +1530,7 @@ func (s *AgentSDK) AddAndGenerateTurnStream(req *agentv1.AddAndGenerateTurnStrea
 					if err := stream.Send(&agentv1.AddAndGenerateTurnStreamResponse{Started: true}); err != nil {
 						return err
 					}
+					startedSent = true
 				} else if err := stream.Send(&agentv1.AddAndGenerateTurnStreamResponse{Waiting: true, Position: int32(it.sig.ahead)}); err != nil {
 					return err
 				}

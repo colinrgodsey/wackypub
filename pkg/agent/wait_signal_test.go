@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/colinrgodsey/wackypub/pkg/agent/v1"
 	"google.golang.org/genai"
 )
 
@@ -143,5 +144,68 @@ func TestWaitingSignal_BusyAgentWaitsThenStarts(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("first turn did not finish")
+	}
+}
+
+// End-to-end through AddAndGenerateTurnStream: a busy agent reports
+// Waiting (position 0 - the running turn is not a waiter) then Started,
+// and Started precedes the first text chunk.
+func TestWaitingSignal_StreamOrder(t *testing.T) {
+	sdk, wsDir, agentID, calls, release := waitSignalWorld(t)
+	done1 := make(chan struct{})
+	go func() {
+		stream := NewInProcessStream[agentv1.AddAndGenerateTurnStreamResponse](context.Background(), 16)
+		go func() {
+			defer stream.Close()
+			sdk.AddAndGenerateTurnStream(&agentv1.AddAndGenerateTurnStreamRequest{AgentId: agentID, WorkspaceDir: wsDir, UserMessage: "first"}, stream)
+		}()
+		for range stream.Chunks() {
+		}
+		close(done1)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for calls.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if calls.Load() < 1 {
+		t.Fatal("first turn never reached the model")
+	}
+	stream := NewInProcessStream[agentv1.AddAndGenerateTurnStreamResponse](context.Background(), 16)
+	streamErr := make(chan error, 1)
+	go func() {
+		defer stream.Close()
+		streamErr <- sdk.AddAndGenerateTurnStream(&agentv1.AddAndGenerateTurnStreamRequest{AgentId: agentID, WorkspaceDir: wsDir, UserMessage: "second", ReportWaiting: true}, stream)
+	}()
+	// Collect until Started is seen (or timeout), then release the model.
+	var seen []string
+	var positions []int32
+	for chunk := range stream.Chunks() {
+		switch {
+		case chunk.GetWaiting():
+			seen = append(seen, "waiting")
+			positions = append(positions, chunk.GetPosition())
+		case chunk.GetStarted():
+			seen = append(seen, "started")
+		case chunk.GetText() != "":
+			seen = append(seen, "text")
+		}
+		if len(seen) == 1 && seen[0] == "waiting" {
+			close(release)
+		}
+	}
+	select {
+	case err := <-streamErr:
+		if err != nil {
+			t.Fatalf("second turn: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("second turn did not finish")
+	}
+	<-done1
+	if len(seen) < 3 || seen[0] != "waiting" || seen[1] != "started" || seen[2] != "text" {
+		t.Fatalf("stream order = %v, want [waiting started text ...]", seen)
+	}
+	if len(positions) != 1 || positions[0] != 0 {
+		t.Fatalf("waiting position = %v, want [0] (running turn is not a waiter)", positions)
 	}
 }

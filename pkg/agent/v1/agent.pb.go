@@ -3805,15 +3805,19 @@ type AddAndGenerateTurnStreamRequest struct {
 	// a2a_metadata optionally carries Agent2Agent attribution context (D33).
 	A2AMetadata *A2AMetadata `protobuf:"bytes,4,opt,name=a2a_metadata,json=a2aMetadata,proto3" json:"a2a_metadata,omitempty"`
 	// report_waiting opts in to waiting/started signals (additive, default
-	// false). When set and the agent's session lock is held, the server
-	// sends one response with waiting set once the caller has taken its
-	// place in the wait line, and one with started set once the lock is
-	// held (started always precedes the first text chunk). Without it
-	// nothing changes: no waiting, no started, first-to-get-the-lock as
-	// always. For an agent behind a bridge, the signal is produced by the
-	// server behind the bridge when the turn reaches it; a bridge that
-	// runs the turn itself (e.g. a stdio bridge) cannot produce it, and
-	// such turns behave as if report_waiting were unset.
+	// false). The wait-ticket line is always enforced regardless of this
+	// flag; the flag only controls whether the server reports it. When
+	// set and the agent's session lock is held, the server sends one
+	// response with waiting set once the caller has taken its place in the
+	// wait line, and one with started set once the lock is held (started
+	// always precedes the first text chunk). Without it, no waiting or
+	// started responses are sent, but callers still stand in line.
+	// Bridged agents: the routing server forwards AddAndGenerateTurnStream
+	// transparently, so a bridge to a wackypub backend that supports this
+	// field relays waiting/position/started normally. An external bridge
+	// that implements AgentService itself and runs turns over a raw
+	// session.lock (e.g. wackyacp) does not stand in the wait-ticket line
+	// and cannot produce waiting/started responses.
 	ReportWaiting bool `protobuf:"varint,5,opt,name=report_waiting,json=reportWaiting,proto3" json:"report_waiting,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
